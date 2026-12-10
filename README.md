@@ -252,9 +252,9 @@ require("tf-docs").setup({
   enable_module_docs = true,
 
   -- UI backend for selection (e.g., `:TfDocList`).
-  -- "auto": Detect and use external UI plugins (telescope/fzf-lua/snacks) if available, otherwise use built-in.
+  -- "auto": Call `vim.ui.select()` when a picker (or your own wrapper) has replaced it, otherwise use built-in.
   -- "builtin": Always use built-in simple float window UI.
-  -- "vim": Always call `vim.ui.select()` (for pickers that are not auto-detected).
+  -- "vim": Always call `vim.ui.select()`, even Neovim's default one.
   ui_select_backend = "auto", -- "auto" | "builtin" | "vim"
 
   -- Notification threshold. Useful when debugging (`:TfDocDebug`), otherwise you can ignore it.
@@ -376,10 +376,11 @@ alias when inferring the provider. You can normalize aliases via
 
 The `:TfDocList` command uses a built-in simple float window UI by default. You can customize this behavior:
 
-* **Auto (default)**: Automatically detects and uses external UI plugins if installed:
-  - `telescope-ui-select.nvim`
-  - `fzf-lua` (with `ui_select = true`)
-  - `snacks.nvim` (picker)
+* **Auto (default)**: Uses `vim.ui.select()` whenever something has replaced
+  Neovim's default implementation (telescope-ui-select, fzf-lua, snacks.nvim,
+  mini.pick, dressing, your own wrapper, ...), otherwise the built-in list. It is
+  checked on every call, so a lazily loaded picker is used as soon as it
+  registers, and an installed picker that never registered is not.
 * **Built-in**: Always use the built-in cursor-relative float window
 * **Vim**: Always call `vim.ui.select()`, whatever is behind it
 
@@ -417,10 +418,8 @@ module     vpc                                   (line 31)
    - fzf-lua: `require("fzf-lua").register_ui_select()` (or `ui_select = true` in its setup)
    - snacks.nvim: `picker = { ui_select = true }` in `require("snacks").setup()`
    - mini.pick: `vim.ui.select = require("mini.pick").ui_select`
-2. If your picker is one of telescope / fzf-lua / snacks, `ui_select_backend = "auto"`
-   detects it and nothing else is needed. For anything else (mini.pick, a custom
-   `vim.ui.select` wrapper, ...), set `ui_select_backend = "vim"`, otherwise
-   tf-docs falls back to its built-in list.
+2. Nothing else is needed: `ui_select_backend = "auto"` uses any replaced
+   `vim.ui.select`, whichever picker or wrapper installed it.
 
 To customize only tf-docs prompts, wrap `vim.ui.select` and branch on `opts.kind`:
 

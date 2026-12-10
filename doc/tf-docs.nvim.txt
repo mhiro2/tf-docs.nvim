@@ -341,11 +341,13 @@ registry_timeout_ms                         *tf-docs.nvim-registry_timeout_ms*
 
 ui_select_backend                          *tf-docs.nvim-ui_select_backend*
         UI backend for selection (e.g., :TfDocList):
-          - "auto": use external UI plugins if available (telescope-ui-select,
-            fzf-lua with ui_select, or snacks.nvim picker), otherwise built-in
+          - "auto": call |vim.ui.select()| when a picker or wrapper has
+            replaced Neovim's default implementation (telescope-ui-select,
+            fzf-lua, snacks.nvim, mini.pick, dressing, ...), otherwise use the
+            built-in list. Checked on every call, so lazily registered
+            pickers are picked up.
           - "builtin": always use the built-in floating list (cursor + <CR>)
-          - "vim": always call |vim.ui.select()|; use this for pickers that
-            "auto" does not detect (mini.pick, a custom wrapper, ...)
+          - "vim": always call |vim.ui.select()|, even Neovim's default one
 
         tf-docs has no picker-specific integration. Every external backend
         goes through |vim.ui.select()| with `opts.kind = "tf-docs"`, so a

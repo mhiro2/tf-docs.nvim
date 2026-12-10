@@ -1,6 +1,5 @@
 local config = require("tf-docs.config")
 local log = require("tf-docs.log")
-local ui_backend = require("tf-docs.ui_backend")
 
 local M = {}
 
@@ -266,6 +265,22 @@ end
 ---wrappers can recognize tf-docs prompts and apply their own theme/behavior.
 M.SELECT_KIND = "tf-docs"
 
+---Whether `vim.ui.select` has been replaced, by a picker plugin
+---(telescope-ui-select, fzf-lua, snacks.nvim, mini.pick, dressing, ...) or a
+---user wrapper, instead of being Neovim's own implementation. It is checked on
+---every call, so a picker that registers itself lazily is picked up as soon as
+---it does, and an installed picker that never registered is not.
+---@return boolean
+function M._has_custom_select()
+  local select = vim.ui and vim.ui.select
+  if type(select) ~= "function" then
+    return false
+  end
+  local info = debug.getinfo(select, "S")
+  local source = (info and info.source or ""):gsub("\\", "/")
+  return source:match("vim/ui%.lua$") == nil
+end
+
 ---@param items any[]
 ---@param opts { prompt: string, kind?: string, format_item: fun(item: any): string }
 ---@param on_choice fun(item: any|nil)
@@ -273,7 +288,7 @@ function M.select(items, opts, on_choice)
   local cfg = config.get()
   local backend = cfg.ui_select_backend or "auto"
 
-  local use_vim_ui_select = backend == "vim" or (backend == "auto" and ui_backend.detect_auto_backend() == "external")
+  local use_vim_ui_select = backend == "vim" or (backend == "auto" and M._has_custom_select())
   if use_vim_ui_select and vim.ui and vim.ui.select then
     vim.ui.select(items, opts, on_choice)
     return
