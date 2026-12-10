@@ -88,6 +88,7 @@ end
 ---@field col number
 ---@field line_first boolean
 ---@field static boolean|nil
+---@field end_line number|nil Last line of a heredoc (its closing delimiter).
 
 ---@class TfDocsHclStructuralBlock
 ---@field kind TfDocsBlockKind
@@ -307,7 +308,7 @@ scan_structural_tokens = function(lines)
   local tokens = {} ---@type TfDocsHclStructuralToken[]
   local line_tokens = {} ---@type table<number, TfDocsHclStructuralToken[]>
   local in_block_comment = false
-  local heredoc = nil ---@type { delimiter: string, allow_indent: boolean }|nil
+  local heredoc = nil ---@type { delimiter: string, allow_indent: boolean, token: TfDocsHclStructuralToken }|nil
   local quote = nil ---@type { parts: string[], stack: table[], line: number, col: number, line_first: boolean }|nil
 
   local function add_token(token)
@@ -324,6 +325,7 @@ scan_structural_tokens = function(lines)
       local delimiter_line = line:gsub("\r$", "")
       delimiter_line = heredoc.allow_indent and delimiter_line:gsub("^[ \t]*", "") or delimiter_line
       if delimiter_line == heredoc.delimiter then
+        heredoc.token.end_line = line_number
         heredoc = nil
       end
     else
@@ -428,15 +430,16 @@ scan_structural_tokens = function(lines)
         elseif ch == "<" and next_ch == "<" then
           local operator, marker = line:sub(index):match("^(<<%-?)%s*([%a_][%w_%-]*)")
           if marker then
-            add_token({
+            local token = {
               kind = "heredoc",
               value = nil,
               line = line_number,
               col = index - 1,
               line_first = not seen_code,
-            })
+            }
+            add_token(token)
             seen_code = true
-            heredoc = { delimiter = marker, allow_indent = operator == "<<-" }
+            heredoc = { delimiter = marker, allow_indent = operator == "<<-", token = token }
             index = length + 1
           else
             add_token({

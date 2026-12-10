@@ -518,6 +518,12 @@ Anchors (best-effort):
 If your cursor is on `boot_disk` inside `google_compute_instance`, tf-docs may
 append: `#boot_disk-1`
 
+The innermost provider argument or nested block under the cursor is used, and
+a `dynamic "x"` block links to `x`. Terraform meta-arguments and meta blocks
+(count, for_each, depends_on, provider, lifecycle, provisioner, connection)
+are not provider arguments, so the cursor on them (or anywhere inside them)
+opens the page without an anchor.
+
 Anchor behavior is not guaranteed across all providers and is intentionally
 limited by allowlist.
 

@@ -210,24 +210,77 @@ local function provider_hint_from_expression(expression)
   return nil
 end
 
+-- Meta-arguments and meta blocks are part of the Terraform language, not of a
+-- provider schema, so provider docs have no anchor for them.
+local META_ARGUMENTS = { count = true, for_each = true, depends_on = true, provider = true }
+local META_BLOCKS = { lifecycle = true, provisioner = true, connection = true }
+-- Arguments that configure a `dynamic` block generator rather than the block.
+local DYNAMIC_ARGUMENTS = { for_each = true, iterator = true, labels = true }
+
+---@class TfDocsAnchorStep
+---@field kind "attribute"|"block"
+---@field name string
+---@field label string|nil
+---@field line number|nil
+---@field end_line number|nil Last line of a multi-line (heredoc) argument value.
+
+---Pick the docs anchor for the nested arguments/blocks enclosing the cursor
+---inside a provider-backed block, ordered outermost first. The innermost
+---provider argument or block wins; meta-arguments yield no anchor, and a
+---`dynamic "x"` block stands for the generated `x` block.
+---@param path TfDocsAnchorStep[]
+---@return string|nil
+local function anchor_from_path(path)
+  local top = path[1]
+  if not top then
+    return nil
+  end
+  if (top.kind == "attribute" and META_ARGUMENTS[top.name]) or (top.kind == "block" and META_BLOCKS[top.name]) then
+    return nil
+  end
+
+  local anchor
+  local index = 1
+  while index <= #path do
+    local step = path[index]
+    if step.kind == "block" and step.name == "dynamic" then
+      anchor = step.label
+      local inner = path[index + 1]
+      if inner and inner.kind == "attribute" and DYNAMIC_ARGUMENTS[inner.name] then
+        return anchor
+      end
+      index = index + ((inner and inner.kind == "block" and inner.name == "content") and 2 or 1)
+    else
+      anchor = step.name
+      index = index + 1
+    end
+  end
+  return anchor
+end
+
 ---@param bufnr number
 ---@param node userdata|table
 ---@return TfDocsContext|nil
 local function context_from_ast(bufnr, node)
-  local anchor
+  -- Nested arguments/blocks between the cursor and the top-level block,
+  -- innermost first; reversed into an outermost-first path once found.
+  local steps = {} ---@type TfDocsAnchorStep[]
   local current = node
 
   while current do
     local current_type = current:type()
 
-    if current_type == "attribute" and not anchor then
+    if current_type == "attribute" then
       local attribute = ast_attribute(bufnr, current)
-      anchor = attribute and attribute.name or nil
+      if attribute then
+        steps[#steps + 1] = { kind = "attribute", name = attribute.name }
+      end
     elseif current_type == "block" then
       local block = ast_block(bufnr, current)
       local top_level = is_top_level_block(current)
 
       if block and top_level and kinds.is_supported(block.block_type) then
+        local anchor = anchor_from_path(vim.fn.reverse(steps))
         local kind = block.block_type
         local required_labels = kind == "module" and 1 or 2
         if #block.labels < required_labels then
@@ -269,8 +322,8 @@ local function context_from_ast(bufnr, node)
         }
       end
 
-      if block and not anchor then
-        anchor = block.block_type
+      if block then
+        steps[#steps + 1] = { kind = "block", name = block.block_type, label = block.labels[1] }
       end
     end
 
@@ -348,31 +401,108 @@ local function get_context_treesitter(bufnr, cursor_pos)
   return "ok", context
 end
 
+---@param token TfDocsHclStructuralToken|nil
+---@param value string
+---@return boolean
+local function is_symbol(token, value)
+  return token ~= nil and token.kind == "symbol" and token.value == value
+end
+
+---Rebuild the path of nested arguments/blocks enclosing the cursor from the
+---structural tokens of a top-level block, mirroring what the Treesitter AST
+---provides. Values inside expressions (objects, lists, calls) never add
+---steps, so `tags = { Name = ... }` stays on `tags`.
 ---@param structure TfDocsHclStructure
 ---@param block TfDocsHclStructuralBlock
 ---@param row number
 ---@param col number
----@return string|nil
-local function anchor_from_structure(structure, block, row, col)
-  local tokens = structure.line_tokens[row] or {}
-  local min_col = row == block.line and block.start_col or 0
-  local max_col = row == block.end_line and math.min(block.end_col, col) or col
-  local anchor
-  for index, token in ipairs(tokens) do
-    local next_token = tokens[index + 1]
-    if
-      token.col >= min_col
-      and token.col <= max_col
-      and token.kind == "ident"
-      and next_token
-      and next_token.col <= (row == block.end_line and block.end_col or math.huge)
-      and next_token.kind == "symbol"
-      and (next_token.value == "=" or next_token.value == "{")
-    then
-      anchor = token.value
+---@return TfDocsAnchorStep[]
+local function path_from_structure(structure, block, row, col)
+  local tokens = structure.tokens
+  local path = {} ---@type TfDocsAnchorStep[]
+  -- Frames: "body" holds statements at `level` path steps deep; "expr" is any
+  -- bracketed expression, inside which statements are not recognized.
+  local frames = { { kind = "body", level = 0 } }
+  local pending = nil ---@type { step: TfDocsAnchorStep, open: number }|nil
+
+  local function truncate(level)
+    for index = #path, level + 1, -1 do
+      path[index] = nil
     end
   end
-  return anchor
+
+  for index = block.open_token + 1, block.close_token - 1 do
+    local token = tokens[index]
+    if token.line > row or (token.line == row and token.col > col) then
+      break
+    end
+    -- A closing bracket under the cursor still belongs to what it closes.
+    if
+      token.line == row
+      and token.col == col
+      and token.kind == "symbol"
+      and (token.value == "}" or token.value == "]" or token.value == ")")
+    then
+      break
+    end
+    local frame = frames[#frames]
+    local previous = tokens[index - 1]
+
+    if pending and pending.open == index then
+      truncate(frame.level)
+      path[#path + 1] = pending.step
+      frames[#frames + 1] = { kind = "body", level = #path }
+      pending = nil
+    elseif
+      frame.kind == "body"
+      and token.kind == "ident"
+      and (token.line_first or is_symbol(previous, "{") or is_symbol(previous, "}"))
+    then
+      local next_index = index + 1
+      if is_symbol(tokens[next_index], "=") then
+        truncate(frame.level)
+        path[#path + 1] = { kind = "attribute", name = token.value, line = token.line }
+      else
+        local label
+        while tokens[next_index] and (tokens[next_index].kind == "string" or tokens[next_index].kind == "ident") do
+          label = label or tokens[next_index].value
+          next_index = next_index + 1
+        end
+        if is_symbol(tokens[next_index], "{") then
+          pending =
+            { step = { kind = "block", name = token.value, label = label, line = token.line }, open = next_index }
+        end
+      end
+    elseif token.kind == "heredoc" then
+      local last = path[#path]
+      if frame.kind == "body" and last and last.kind == "attribute" then
+        last.end_line = token.end_line or math.huge
+      end
+    elseif token.kind == "symbol" and (token.value == "{" or token.value == "[" or token.value == "(") then
+      frames[#frames + 1] = { kind = "expr", level = frame.level }
+    elseif token.kind == "symbol" and (token.value == "}" or token.value == "]" or token.value == ")") then
+      if #frames > 1 then
+        frames[#frames] = nil
+        if frame.kind == "body" then
+          truncate(frames[#frames].level)
+        end
+      end
+    end
+  end
+
+  if pending then
+    truncate(frames[#frames].level)
+    path[#path + 1] = pending.step
+  end
+
+  -- A finished argument above the cursor (e.g. the cursor sits on a blank line
+  -- after it) no longer encloses the cursor; a heredoc value spans to its
+  -- closing delimiter.
+  local last = path[#path]
+  if frames[#frames].kind == "body" and last and last.kind == "attribute" and row > (last.end_line or last.line) then
+    path[#path] = nil
+  end
+  return path
 end
 
 ---@param block TfDocsHclStructuralBlock
@@ -403,7 +533,7 @@ local function get_context_fallback(bufnr, cursor)
 
   for _, block in ipairs(structure.blocks) do
     if block_contains_position(block, row, col) then
-      local anchor = anchor_from_structure(structure, block, row, col)
+      local anchor = anchor_from_path(path_from_structure(structure, block, row, col))
       if block.kind == "module" then
         return {
           kind = "module",
