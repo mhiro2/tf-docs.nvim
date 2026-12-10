@@ -293,6 +293,66 @@ T["resolver uses versions from an OpenTofu dependency lock file"] = function()
   vim.fn.delete(workspace_root, "rf")
 end
 
+T["resolver records why the provider version is a fallback"] = function()
+  H.reset_state()
+  local config = require("tf-docs.config")
+  local resolver = require("tf-docs.resolver")
+  config.setup({ default_version = "9.9.9" })
+
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  local lock_path = vim.fs.joinpath(workspace_root, ".terraform.lock.hcl")
+
+  local function resolve(type_name)
+    local _, trace = resolver.resolve(0, {
+      context = { kind = "resource", type = type_name },
+      module_dir = workspace_root,
+      workspace_root = workspace_root,
+    })
+    return trace
+  end
+
+  local trace = resolve("aws_instance")
+  expect.equality(trace.provider_version, "9.9.9")
+  expect.equality(trace.version_fallback, "lockfile-missing")
+
+  -- A directory in place of the lock file exists but cannot be read.
+  vim.fn.mkdir(lock_path, "p")
+  trace = resolve("aws_instance")
+  expect.equality(trace.version_fallback, "lockfile-unreadable")
+  vim.fn.delete(lock_path, "rf")
+
+  vim.fn.writefile({
+    'provider "registry.terraform.io/hashicorp/aws" {',
+    '  version = "5.0.0"',
+    "}",
+    'provider "registry.terraform.io/hashicorp/google" {',
+    "}",
+    'provider "registry.terraform.io/hashicorp/azurerm" {',
+    '  version = "4.0.0"',
+    '  version = "4.1.0"',
+    "}",
+  }, lock_path)
+
+  trace = resolve("aws_instance")
+  expect.equality(trace.provider_version, "5.0.0")
+  expect.equality(trace.version_fallback, nil)
+
+  trace = resolve("google_compute_instance")
+  expect.equality(trace.provider_version, "9.9.9")
+  expect.equality(trace.version_fallback, "lockfile-version-missing")
+
+  trace = resolve("azurerm_resource_group")
+  expect.equality(trace.provider_version, "4.0.0")
+  expect.equality(trace.version_fallback, "lockfile-version-multiple")
+
+  trace = resolve("random_id")
+  expect.equality(trace.provider_version, "9.9.9")
+  expect.equality(trace.version_fallback, "lockfile-provider-missing")
+
+  vim.fn.delete(workspace_root, "rf")
+end
+
 T["resolver refuses providers outside the public registries"] = function()
   H.reset_state()
   local resolver = require("tf-docs.resolver")

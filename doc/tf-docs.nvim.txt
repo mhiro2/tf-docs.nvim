@@ -123,12 +123,14 @@ To route tf-docs -> LSP hover when docs aren't available:
           - type name
           - module source
           - provider source (namespace/name)
-          - provider version
+          - provider version, with the fallback reason when it is not an
+            exact lock file pin
           - anchor (if applicable)
           - URL (resolved synchronously: reflects the registry-corrected slug
             only when already cached; see
             |tf-docs.nvim-enable_registry_lookup|, otherwise the heuristic URL)
           - reason (if resolution failed)
+          - error detail (if the resolver raised an internal error)
 
 :TfDocPeek                                                   *:TfDocPeek*
         Show a lightweight "peek" UI with resolved URL and trace in a
@@ -194,7 +196,11 @@ tf.resolve({bufnr}, {opts})                           *tf-docs.resolve()*
         can route the result themselves.
         opts may contain module_dir and workspace_root to override the scopes
         inferred from the buffer. The returned trace distinguishes module_dir
-        (required_providers) from workspace_root (lockfile).
+        (required_providers) from workspace_root (lockfile). Other fields
+        include kind, type, provider_source, provider_version, url, reason
+        (why no URL was resolved), version_fallback (why provider_version is
+        not an exact lock file pin; see |tf-docs.nvim-resolution|), and
+        error (the detail of an internal error, with reason = "exception").
 
 tf.clear_cache()                                  *tf-docs.clear_cache()*
         Clear all internal resolution caches.
@@ -408,10 +414,20 @@ Fallbacks:
     still counts). When several namespaces match, default_namespace wins,
     then the alphabetically first address. With no match,
     <default_namespace>/<provider> (default: hashicorp) is used.
-  - If lockfile is missing: use default_version (default: latest)
-  - If the provider has no version entry in .terraform.lock.hcl, or has more
-    than one, tf-docs still resolves a URL using the fallback (or first)
-    version and an info-level notice explains which fallback was used.
+  - If the version cannot be pinned from .terraform.lock.hcl, tf-docs still
+    resolves a URL and reports which fallback it used. |:TfDocPeek| and
+    |:TfDocDebug| always show it next to the version, and opening or copying
+    the URL notifies:
+      lockfile-missing           no lock file in the workspace root;
+                                 uses default_version (info)
+      lockfile-unreadable        the lock file exists but cannot be read;
+                                 uses default_version (warn)
+      lockfile-provider-missing  the provider is not in the lock file;
+                                 uses default_version (info)
+      lockfile-version-missing   the provider entry has no version;
+                                 uses default_version (warn)
+      lockfile-version-multiple  the provider entry has several versions;
+                                 uses the first one (warn)
 
 ==============================================================================
 9. EXAMPLES                                            *tf-docs.nvim-examples*

@@ -15,7 +15,6 @@ local autocmd_group = "tf-docs.nvim"
 
 local function clear_runtime_cache()
   cache.clear()
-  lockfile.clear_meta()
   ts.clear_context_cache()
 end
 
@@ -43,14 +42,34 @@ local unresolved_reason_messages = {
   ["list-buffer-changed"] = "The Terraform buffer changed while selecting; run :TfDocList again",
 }
 
--- Reasons for which the resolver still returns a usable (fallback) URL. These
--- are surfaced as info-level notices whenever a docs URL is resolved (open /
--- copy / list), rather than as unresolved errors. The wording is action-neutral
--- because the same resolution backs both open and copy_url.
----@type table<string, string>
+-- Version fallbacks still produce a usable URL, so they are notices rather than
+-- unresolved errors. A missing lock file or provider entry is routine (e.g.
+-- before `terraform init`), so it stays at info. A provider entry without a
+-- single version means the lock file itself is malformed and the docs may not
+-- match the installed provider, so it is a warning. The wording is
+-- action-neutral because the same resolution backs open, copy_url, and list.
+---@type table<TfDocsVersionFallback, { level: string, msg: string }>
 local version_fallback_messages = {
-  ["lockfile-version-missing"] = "Using fallback version: provider version is missing in .terraform.lock.hcl",
-  ["lockfile-version-multiple"] = "Using the first version entry: provider has multiple version entries in .terraform.lock.hcl",
+  ["lockfile-missing"] = {
+    level = "info",
+    msg = "No .terraform.lock.hcl in the workspace root; using provider version %s",
+  },
+  ["lockfile-unreadable"] = {
+    level = "warn",
+    msg = ".terraform.lock.hcl in the workspace root could not be read; using provider version %s",
+  },
+  ["lockfile-provider-missing"] = {
+    level = "info",
+    msg = "Provider is not in .terraform.lock.hcl; using provider version %s",
+  },
+  ["lockfile-version-missing"] = {
+    level = "warn",
+    msg = "Provider entry in .terraform.lock.hcl has no version; using provider version %s",
+  },
+  ["lockfile-version-multiple"] = {
+    level = "warn",
+    msg = "Provider entry in .terraform.lock.hcl has multiple versions; using the first one (%s)",
+  },
 }
 
 ---@param trace TfDocsTrace|{ reason?: string, error?: string }|nil
@@ -82,10 +101,10 @@ end
 ---@return string|nil, TfDocsTrace
 local function resolve_safe(bufnr, opts)
   bufnr = normalize_bufnr(bufnr)
-  local cfg = config.get()
   local ok, url_or_err, trace = pcall(resolver.resolve, bufnr, opts)
   if not ok then
-    log.log(cfg, "error", string.format("tf-docs.nvim: unexpected error: %s", tostring(url_or_err)))
+    -- Report nothing here: resolve() is a query API, and the action boundary
+    -- (notify_unresolved) reports the exception exactly once.
     return nil, { reason = "exception", error = tostring(url_or_err) }
   end
   -- Upgrade to the registry-corrected URL when its slug is already cached, so
@@ -104,18 +123,18 @@ end
 
 ---@param trace TfDocsTrace|{ reason?: string, error?: string }|nil
 local function notify_unresolved(trace)
-  local cfg = config.get()
-  log.log(cfg, "warn", format_unresolved_message(trace))
+  local level = trace and trace.reason == "exception" and "error" or "warn"
+  log.log(config.get(), level, format_unresolved_message(trace))
 end
 
----Notify (info) when a docs URL was resolved with a version fallback, so the
----user knows the URL may not point at an exact lockfile-pinned version.
----@param trace TfDocsTrace|{ reason?: string }|nil
+---Notify when a docs URL was resolved with a version fallback, so the user
+---knows the URL may not point at an exact lockfile-pinned version.
+---@param trace TfDocsTrace|nil
 local function notify_version_fallback(trace)
-  local reason = trace and trace.reason or nil
-  local msg = reason and version_fallback_messages[reason] or nil
-  if msg then
-    log.log(config.get(), "info", msg)
+  local fallback = trace and trace.version_fallback or nil
+  local notice = fallback and version_fallback_messages[fallback] or nil
+  if notice then
+    log.log(config.get(), notice.level, string.format(notice.msg, trace.provider_version))
   end
 end
 
@@ -308,19 +327,10 @@ local function create_commands()
 
   vim.api.nvim_create_user_command("TfDocDebug", function()
     local _, trace = resolve_safe(0)
-    local info = {
-      "tf-docs.nvim trace:",
-      string.format("  module directory: %s", trace.module_dir or "(none)"),
-      string.format("  workspace root: %s", trace.workspace_root or "(none)"),
-      string.format("  kind: %s", trace.kind or "(none)"),
-      string.format("  type: %s", trace.type or "(none)"),
-      string.format("  module: %s", trace.module_source or "(none)"),
-      string.format("  provider: %s", trace.provider_source or "(none)"),
-      string.format("  version: %s", trace.provider_version or "(none)"),
-      string.format("  anchor: %s", trace.anchor or "(none)"),
-      string.format("  url: %s", trace.url or "(none)"),
-      string.format("  reason: %s", trace.reason or "(none)"),
-    }
+    local info = { "tf-docs.nvim trace:" }
+    for _, line in ipairs(ui.format_trace(trace)) do
+      info[#info + 1] = "  " .. line
+    end
     log.log_force("info", table.concat(info, "\n"))
   end, { desc = "tf-docs: print the resolution trace for the symbol under the cursor" })
 
@@ -342,13 +352,8 @@ local function create_commands()
       return
     end
 
-    local versions = lockfile.resolve(workspace_root)
-    local meta = lockfile.get_meta(workspace_root)
-    local lockfile_path = vim.fs.joinpath(workspace_root, ".terraform.lock.hcl")
-    local stat = vim.uv.fs_stat(lockfile_path)
-    local has_lockfile = stat ~= nil and stat.type == "file"
-
-    ui.show_versions(versions, workspace_root, meta, has_lockfile)
+    local lock = lockfile.resolve(workspace_root)
+    ui.show_versions(lock.versions, workspace_root, lock.meta, lock.state)
   end, { desc = "tf-docs: show provider versions resolved from .terraform.lock.hcl" })
 
   vim.api.nvim_create_user_command("TfDocClearCache", function()

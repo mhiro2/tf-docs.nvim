@@ -3,7 +3,6 @@ local M = {}
 ---@class TfDocsCacheEntry
 ---@field value any
 ---@field signature string
----@field meta any|nil
 
 ---@type table<string, TfDocsCacheEntry>
 local required_cache = {}
@@ -37,21 +36,20 @@ end
 
 ---@param workspace_root string
 ---@param signature string
----@return table|nil, table|nil
+---@return TfDocsLockfile|nil
 function M.get_lockfile(workspace_root, signature)
   local entry = lockfile_cache[workspace_root]
   if entry and entry.signature == signature then
-    return entry.value, entry.meta
+    return entry.value
   end
-  return nil, nil
+  return nil
 end
 
 ---@param workspace_root string
----@param value table
+---@param value TfDocsLockfile
 ---@param signature string
----@param meta table
-function M.set_lockfile(workspace_root, value, signature, meta)
-  lockfile_cache[workspace_root] = { value = value, signature = signature, meta = meta }
+function M.set_lockfile(workspace_root, value, signature)
+  lockfile_cache[workspace_root] = { value = value, signature = signature }
 end
 
 ---Provider version metadata for a registry source ("namespace/name").

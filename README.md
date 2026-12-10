@@ -125,7 +125,8 @@ Now place the cursor inside a Terraform block and press `gK` (or `K` if you opte
   Resolve and copy the URL to your clipboard.
 * `:TfDocDebug`
   Print a resolution trace (module directory, workspace root, provider
-  source/version, kind/type, URL). The
+  source/version and any version fallback, kind/type, URL, and the error detail
+  when resolution failed). The
   URL is resolved synchronously, so it reflects the registry-corrected slug only
   when it is already cached (see [How the docs slug is resolved](#how-the-docs-slug-is-resolved));
   otherwise it shows the heuristic URL.
@@ -180,7 +181,11 @@ url, trace = tf.resolve(0, scopes)
 ```
 
 The trace distinguishes `module_dir` (where `required_providers` is read) from
-`workspace_root` (where `.terraform.lock.hcl` is read).
+`workspace_root` (where `.terraform.lock.hcl` is read). Other fields include
+`kind`, `type`, `provider_source`, `provider_version`, `url`, `reason` (why no
+URL was resolved), `version_fallback` (why `provider_version` is not an exact
+lock file pin; see [Fallbacks](#how-provider-resolution-works)), and `error`
+(the detail of an internal error, with `reason = "exception"`).
 
 ## ⚙️ Configuration
 
@@ -321,10 +326,18 @@ Fallbacks:
   counts). When several namespaces match, `default_namespace` wins, then the
   alphabetically first address. With no match, `<default_namespace>/<provider>`
   (`hashicorp/<provider>`) is used
-* If lockfile is missing: `latest` (configurable)
-* If the provider has no version entry in `.terraform.lock.hcl`, or has more
-  than one, tf-docs still resolves a URL using the fallback (or first) version
-  and an info-level notice explains which fallback was used
+* If the version cannot be pinned from `.terraform.lock.hcl`, tf-docs still
+  resolves a URL and reports which fallback it used. `:TfDocPeek` and
+  `:TfDocDebug` always show it next to the version, and opening or copying the
+  URL notifies:
+
+  | Fallback | Version used | Notice |
+  |---|---|---|
+  | `lockfile-missing`: no lock file in the workspace root | `default_version` (`latest`) | info |
+  | `lockfile-unreadable`: the lock file exists but cannot be read | `default_version` (`latest`) | warn |
+  | `lockfile-provider-missing`: the provider is not in the lock file | `default_version` (`latest`) | info |
+  | `lockfile-version-missing`: the provider entry has no `version` | `default_version` (`latest`) | warn |
+  | `lockfile-version-multiple`: the provider entry has several `version`s | the first one | warn |
 
 ### How the docs slug is resolved
 

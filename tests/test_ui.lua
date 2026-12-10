@@ -127,11 +127,14 @@ T["ui versions view shows missing lockfile and empty providers"] = function()
   H.reset_state()
   local ui = require("tf-docs.ui")
 
-  local lines = ui._build_versions_lines({}, "/root", {}, false)
+  local lines = ui._build_versions_lines({}, "/root", {}, "missing")
   expect.equality(lines[1], "tf-docs.nvim - Provider Versions")
   expect.equality(lines[3], "Workspace root: /root")
   expect.equality(lines[4], "Lockfile: .terraform.lock.hcl (missing)")
   expect.equality(lines[6], "(no providers found)")
+
+  local unreadable = ui._build_versions_lines({}, "/root", {}, "unreadable")
+  expect.equality(unreadable[4], "Lockfile: .terraform.lock.hcl (unreadable)")
 end
 
 T["ui versions view sorts, aligns, and annotates providers"] = function()
@@ -147,7 +150,7 @@ T["ui versions view sorts, aligns, and annotates providers"] = function()
     ["hashicorp/google"] = { version_missing = true },
   }
 
-  local lines = ui._build_versions_lines(versions, "/root", meta, true)
+  local lines = ui._build_versions_lines(versions, "/root", meta, "found")
   local provider_lines = {}
   for _, line in ipairs(lines) do
     if line:match("^hashicorp/") then

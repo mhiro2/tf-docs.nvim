@@ -142,11 +142,16 @@ function M.copy(url)
   end
 end
 
+---Render a resolution trace as "Label: value" lines, shared by :TfDocPeek and
+---:TfDocDebug so both always show the same fields.
 ---@param trace TfDocsTrace
-function M.peek(trace)
+---@return string[]
+function M.format_trace(trace)
+  local version = trace.provider_version or "(none)"
+  if trace.provider_version and trace.version_fallback then
+    version = string.format("%s (fallback: %s)", version, trace.version_fallback)
+  end
   local lines = {
-    "tf-docs.nvim",
-    "",
     string.format("URL: %s", trace.url or "(unresolved)"),
     string.format("Module directory: %s", trace.module_dir or "(none)"),
     string.format("Workspace root: %s", trace.workspace_root or "(none)"),
@@ -154,26 +159,39 @@ function M.peek(trace)
     string.format("Type: %s", trace.type or "(none)"),
     string.format("Module: %s", trace.module_source or "(none)"),
     string.format("Provider: %s", trace.provider_source or "(none)"),
-    string.format("Version: %s", trace.provider_version or "(none)"),
+    string.format("Version: %s", version),
     string.format("Anchor: %s", trace.anchor or "(none)"),
     string.format("Reason: %s", trace.reason or "(none)"),
   }
+  if trace.error then
+    lines[#lines + 1] = string.format("Error: %s", trace.error)
+  end
+  return lines
+end
+
+---@param trace TfDocsTrace
+function M.peek(trace)
+  local lines = { "tf-docs.nvim", "" }
+  vim.list_extend(lines, M.format_trace(trace))
   open_peek(lines, { filetype = "tf-docs" })
 end
 
 ---@param versions table<string, string>
 ---@param workspace_root string|nil
 ---@param meta table<string, TfDocsLockfileMeta>|nil
----@param has_lockfile boolean|nil
+---@param lockfile_state TfDocsLockfileState
 ---@return string[]
-function M._build_versions_lines(versions, workspace_root, meta, has_lockfile)
+function M._build_versions_lines(versions, workspace_root, meta, lockfile_state)
   local lines = {
     "tf-docs.nvim - Provider Versions",
     "",
     string.format("Workspace root: %s", workspace_root or "(none)"),
   }
 
-  local lockfile_note = has_lockfile and ".terraform.lock.hcl" or ".terraform.lock.hcl (missing)"
+  local lockfile_note = ".terraform.lock.hcl"
+  if lockfile_state ~= "found" then
+    lockfile_note = string.format("%s (%s)", lockfile_note, lockfile_state)
+  end
   table.insert(lines, string.format("Lockfile: %s", lockfile_note))
   table.insert(lines, "")
 
@@ -226,9 +244,9 @@ end
 ---@param versions table<string, string>
 ---@param workspace_root string|nil
 ---@param meta table<string, TfDocsLockfileMeta>|nil
----@param has_lockfile boolean|nil
-function M.show_versions(versions, workspace_root, meta, has_lockfile)
-  local lines = M._build_versions_lines(versions, workspace_root, meta, has_lockfile)
+---@param lockfile_state TfDocsLockfileState
+function M.show_versions(versions, workspace_root, meta, lockfile_state)
+  local lines = M._build_versions_lines(versions, workspace_root, meta, lockfile_state)
   open_peek(lines, { filetype = "tf-docs" })
 end
 
