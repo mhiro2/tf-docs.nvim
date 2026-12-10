@@ -67,50 +67,50 @@ Using lazy.nvim:
 {
   "mhiro2/tf-docs.nvim",
   ft = { "terraform", "hcl" },
+  -- Keys with `ft` are buffer-local: lazy.nvim maps them only in Terraform/HCL
+  -- buffers, and pressing one loads the plugin.
+  --
+  -- Note: many LSP setups map `K` to hover, so this uses `gK`. To keep `K` and
+  -- route it (tf-docs -> hover), see the `LspAttach` example below.
+  keys = {
+    { "gK", "<cmd>TfDocOpen<cr>", ft = { "terraform", "hcl" }, desc = "Terraform: open docs" },
+    { "gY", "<cmd>TfDocCopyUrl<cr>", ft = { "terraform", "hcl" }, desc = "Terraform: copy docs URL" },
+  },
   config = function()
     require("tf-docs").setup()
-
-    -- Keymaps
-    --
-    -- Note: many LSP setups map `K` to hover. To avoid conflicts, either:
-    -- 1) Use a different key:
-    vim.keymap.set("n", "gK", "<cmd>TfDocOpen<cr>", { desc = "Terraform: open docs" })
-    --
-    -- 2) Or keep `K` and route it (tf-docs -> hover).
-    --
-    -- Important: if your LSP config sets `K` in `on_attach`, it will override a FileType
-    -- mapping. In that case, bind after LSP attaches via `LspAttach` (this wins reliably):
-    --
-    -- vim.api.nvim_create_autocmd("LspAttach", {
-    --   callback = function(args)
-    --     local buf = args.buf
-    --     local ft = vim.bo[buf].filetype
-    --     if ft ~= "terraform" and ft ~= "hcl" then
-    --       return
-    --     end
-    --
-    --     -- Ensure we run after other attach handlers
-    --     vim.schedule(function()
-    --       vim.keymap.set("n", "K", function()
-    --         local tf = require("tf-docs")
-    --         -- resolve() returns (url|nil, trace) without opening anything,
-    --         -- so we can route to LSP hover when there's no docs to open.
-    --         local url = tf.resolve(0)
-    --         if url and url ~= "" then
-    --           tf.open(0)
-    --           return
-    --         end
-    --         if vim.lsp and vim.lsp.buf and vim.lsp.buf.hover then
-    --           vim.lsp.buf.hover()
-    --         end
-    --       end, { buffer = buf, desc = "Terraform: docs or hover" })
-    --     end)
-    --   end,
-    -- })
-
-    vim.keymap.set("n", "gY", "<cmd>TfDocCopyUrl<cr>", { desc = "Terraform: copy docs URL" })
   end,
 }
+```
+
+To keep `K` and fall back to LSP hover when there are no docs to open, map it
+after the LSP attaches. A `K` mapping created in an LSP `on_attach` would
+otherwise override it:
+
+```lua
+vim.api.nvim_create_autocmd("LspAttach", {
+  callback = function(args)
+    local buf = args.buf
+    local ft = vim.bo[buf].filetype
+    if ft ~= "terraform" and ft ~= "hcl" then
+      return
+    end
+
+    -- Run after other attach handlers so this mapping wins.
+    vim.schedule(function()
+      vim.keymap.set("n", "K", function()
+        local tf = require("tf-docs")
+        -- resolve() returns (url|nil, trace) without opening anything,
+        -- so we can route to LSP hover when there's no docs to open.
+        local url = tf.resolve(0)
+        if url and url ~= "" then
+          tf.open(0)
+          return
+        end
+        vim.lsp.buf.hover()
+      end, { buffer = buf, desc = "Terraform: docs or hover" })
+    end)
+  end,
+})
 ```
 
 If you want the optional Treesitter-based context detection, make sure a `terraform` or `hcl` parser is available on your `runtimepath`. With Neovim 0.12 this can be provided by any parser manager or by manually placing `parser/terraform.*` or `parser/hcl.*` on the `runtimepath`.
@@ -218,7 +218,8 @@ require("tf-docs").setup({
   },
 
   -- Override inferred provider name.
-  -- Example: { google-beta = "google" }
+  -- Example: { ["google-beta"] = "google" } opens hashicorp/google docs for
+  -- blocks with `provider = google-beta`.
   provider_overrides = {},
 
   -- Resolve the real docs slug via the Terraform Registry API.

@@ -59,13 +59,15 @@ Basic setup with lazy.nvim:
     ft = { "terraform", "hcl" },
     config = function()
       require("tf-docs").setup()
-
-      -- Keymaps
-      vim.keymap.set("n", "gK", "<cmd>TfDocOpen<cr>",
-        { desc = "Terraform: open docs" })
-      vim.keymap.set("n", "gY", "<cmd>TfDocCopyUrl<cr>",
-        { desc = "Terraform: copy docs URL" })
     end,
+    -- Keys with `ft` are buffer-local: lazy.nvim maps them only in
+    -- Terraform/HCL buffers, and pressing one loads the plugin.
+    keys = {
+      { "gK", "<cmd>TfDocOpen<cr>", ft = { "terraform", "hcl" },
+        desc = "Terraform: open docs" },
+      { "gY", "<cmd>TfDocCopyUrl<cr>", ft = { "terraform", "hcl" },
+        desc = "Terraform: copy docs URL" },
+    },
   }
 <
 
@@ -96,9 +98,7 @@ To route tf-docs -> LSP hover when docs aren't available:
             tf.open(0)
             return
           end
-          if vim.lsp and vim.lsp.buf and vim.lsp.buf.hover then
-            vim.lsp.buf.hover()
-          end
+          vim.lsp.buf.hover()
         end, { buffer = buf, desc = "Terraform: docs or hover" })
       end)
     end,
@@ -239,7 +239,7 @@ Default config:
     },
 
     -- Override inferred provider name
-    -- Example: { google-beta = "google" }
+    -- Example: { ["google-beta"] = "google" }
     provider_overrides = {},
 
     -- Module docs (best-effort)
@@ -295,10 +295,10 @@ anchor_providers_allowlist           *tf-docs.nvim-anchor_providers_allowlist*
 
 provider_overrides                           *tf-docs.nvim-provider_overrides*
         Override inferred provider name.
-        Example: { google-beta = "google" } (so google-beta_* types
-        resolve via google). If a provider-backed block includes
-        "provider = <alias>",
-        tf-docs prefers that alias, then applies this override map.
+        Example: { ["google-beta"] = "google" } opens hashicorp/google docs
+        for blocks with `provider = google-beta`. If a provider-backed block
+        includes "provider = <alias>", tf-docs prefers that alias, then
+        applies this override map.
 
 enable_module_docs                           *tf-docs.nvim-enable_module_docs*
         When enabled and the cursor is inside a module block, tf-docs tries to
@@ -440,7 +440,7 @@ Fallbacks:
 9. EXAMPLES                                            *tf-docs.nvim-examples*
 
 Resource example:
->lua
+>terraform
   resource "google_compute_instance" "vm" {
     # cursor anywhere inside this block
   }
@@ -451,7 +451,7 @@ Opens:
   resources/compute_instance
 
 Data source example:
->lua
+>terraform
   data "aws_ami" "ubuntu" {
     # ...
   }
@@ -502,7 +502,7 @@ Open the official Terraform Developer pages:
   https://developer.hashicorp.com/terraform/language/state/remote-state-data
 
 Custom provider source example:
->lua
+>terraform
   terraform {
     required_providers {
       mycloud = {
