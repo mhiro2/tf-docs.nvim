@@ -268,6 +268,55 @@ T["source-less override uses the implied provider instead of a stale lockfile so
   vim.fn.delete(workspace_root, "rf")
 end
 
+T["resolver uses versions from an OpenTofu dependency lock file"] = function()
+  H.reset_state()
+  local resolver = require("tf-docs.resolver")
+
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  vim.fn.writefile({
+    'provider "registry.opentofu.org/hashicorp/aws" {',
+    '  version = "5.80.0"',
+    "}",
+  }, vim.fs.joinpath(workspace_root, ".terraform.lock.hcl"))
+
+  local resolved_url, trace = resolver.resolve(0, {
+    context = { kind = "resource", type = "aws_instance" },
+    module_dir = workspace_root,
+    workspace_root = workspace_root,
+  })
+
+  expect.equality(resolved_url, "https://registry.terraform.io/providers/hashicorp/aws/5.80.0/docs/resources/instance")
+  expect.equality(trace.provider_source, "hashicorp/aws")
+  expect.equality(trace.provider_version, "5.80.0")
+
+  vim.fn.delete(workspace_root, "rf")
+end
+
+T["resolver refuses providers outside the public registries"] = function()
+  H.reset_state()
+  local resolver = require("tf-docs.resolver")
+
+  local module_dir = vim.fn.tempname()
+  vim.fn.mkdir(module_dir, "p")
+  vim.fn.writefile({
+    'terraform { required_providers { custom = { source = "app.terraform.io/acme/custom" } } }',
+  }, vim.fs.joinpath(module_dir, "versions.tf"))
+
+  local resolved_url, trace = resolver.resolve(0, {
+    context = { kind = "resource", type = "custom_thing" },
+    module_dir = module_dir,
+    workspace_root = module_dir,
+  })
+
+  expect.equality(resolved_url, nil)
+  expect.equality(trace.provider_source, "app.terraform.io/acme/custom")
+  expect.equality(trace.reason, "provider-source-unsupported")
+  expect.equality(trace.url, nil)
+
+  vim.fn.delete(module_dir, "rf")
+end
+
 T["resolver sends Terraform built-ins directly to Developer documentation"] = function()
   H.reset_state()
   local lockfile = require("tf-docs.lockfile")

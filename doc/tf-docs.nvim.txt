@@ -390,14 +390,24 @@ For a type like `google_compute_instance`:
    Registry API (see |tf-docs.nvim-enable_registry_lookup|), falling back to
    the prefix-stripping heuristic on timeout/failure.
 
+Provider addresses are compared case-insensitively, and the public registry
+hostnames registry.terraform.io and registry.opentofu.org are dropped, so a
+lock file written by OpenTofu still pins the version of hashicorp/aws.
+Providers from any other hostname (for example HCP Terraform's
+app.terraform.io/<org>/<name> private registry) have no public docs page, so
+they are reported as unresolved instead of producing a broken URL.
+
 The exact built-in types `terraform_data` and `terraform_remote_state` bypass
 required_providers, the lockfile, and Registry lookup. They open the official
 Terraform Developer pages and report `terraform.io/builtin/terraform` in the
 trace.
 
 Fallbacks:
-  - If required_providers is missing: use default_namespace
-    (default: hashicorp)
+  - If required_providers does not declare the provider, the lock file is
+    searched for a provider of the same name (an entry without a version
+    still counts). When several namespaces match, default_namespace wins,
+    then the alphabetically first address. With no match,
+    <default_namespace>/<provider> (default: hashicorp) is used.
   - If lockfile is missing: use default_version (default: latest)
   - If the provider has no version entry in .terraform.lock.hcl, or has more
     than one, tf-docs still resolves a URL using the fallback (or first)

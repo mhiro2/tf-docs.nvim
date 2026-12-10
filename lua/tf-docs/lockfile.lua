@@ -1,5 +1,6 @@
 local cache = require("tf-docs.cache")
 local hcl = require("tf-docs.hcl")
+local provider_address = require("tf-docs.provider_address")
 local utils = require("tf-docs.utils")
 
 local M = {}
@@ -11,8 +12,10 @@ local M = {}
 ---@type table<string, table<string, TfDocsLockfileMeta>>
 local meta_by_workspace = {}
 
+---@param source string
+---@return string
 local function normalize_source(source)
-  return source:gsub("^registry%.terraform%.io/", "")
+  return provider_address.normalize(source) or source
 end
 
 ---@param text string
@@ -130,17 +133,36 @@ function M.clear_meta()
   meta_by_workspace = {}
 end
 
+---Find a locked provider whose type matches `provider`. Providers locked
+---without a usable version still count, since their source address is known.
+---When several namespaces lock the same type, `preferred_namespace` wins and
+---the remaining ties are broken by address so the result is deterministic.
 ---@param versions table<string, string>
+---@param meta table<string, TfDocsLockfileMeta>
 ---@param provider string
+---@param preferred_namespace string
 ---@return string|nil
-function M.find_source_by_name(versions, provider)
-  for source, _ in pairs(versions) do
-    local name = source:match("/([^/]+)$")
-    if name == provider then
+function M.find_source_by_name(versions, meta, provider, preferred_namespace)
+  provider = provider:lower()
+  local matches = {}
+  local seen = {}
+  for _, by_source in ipairs({ versions, meta }) do
+    for source, _ in pairs(by_source) do
+      if not seen[source] and source:match("/([^/]+)$") == provider then
+        seen[source] = true
+        matches[#matches + 1] = source
+      end
+    end
+  end
+  table.sort(matches)
+
+  local preferred = preferred_namespace:lower() .. "/" .. provider
+  for _, source in ipairs(matches) do
+    if source == preferred then
       return source
     end
   end
-  return nil
+  return matches[1]
 end
 
 return M

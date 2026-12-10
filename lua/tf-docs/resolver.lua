@@ -1,5 +1,6 @@
 local config = require("tf-docs.config")
 local lockfile = require("tf-docs.lockfile")
+local provider_address = require("tf-docs.provider_address")
 local required_providers = require("tf-docs.required_providers")
 local root = require("tf-docs.root")
 local ts = require("tf-docs.ts")
@@ -118,12 +119,20 @@ function M.resolve(bufnr, opts)
 
   local source = required[provider]
   if not source then
-    source = lockfile.find_source_by_name(versions, provider)
+    source = lockfile.find_source_by_name(versions, lock_meta, provider, cfg.default_namespace)
   end
   if not source then
     source = cfg.default_namespace .. "/" .. provider
   end
   trace.provider_source = source
+
+  -- Docs URLs only exist for public-registry providers. A private registry
+  -- host (HCP Terraform, Terraform Enterprise, ...) must not be turned into a
+  -- registry.terraform.io path that does not exist.
+  if not provider_address.is_public(source) then
+    trace.reason = "provider-source-unsupported"
+    return nil, trace
+  end
 
   local version = versions[source] or cfg.default_version
   trace.provider_version = version

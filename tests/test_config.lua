@@ -81,4 +81,16 @@ T["config rejects an invalid scope resolver"] = function()
   expect.equality(config.setup({ scope_resolver = "/tmp/module" }).scope_resolver, nil)
 end
 
+T["config normalizes the anchor allowlist and default namespace like provider sources"] = function()
+  H.reset_state()
+  local config = require("tf-docs.config")
+  local cfg = config.setup({
+    default_namespace = "HashiCorp",
+    anchor_providers_allowlist = { "HashiCorp/AWS", "registry.terraform.io/hashicorp/google", "a/b/c/d" },
+  })
+
+  expect.equality(cfg.default_namespace, "hashicorp")
+  expect.equality(cfg.anchor_providers_allowlist, { "hashicorp/aws", "hashicorp/google" })
+end
+
 return T

@@ -1,13 +1,16 @@
 local cache = require("tf-docs.cache")
 local hcl = require("tf-docs.hcl")
+local provider_address = require("tf-docs.provider_address")
 local utils = require("tf-docs.utils")
 
 local M = {}
 
+---Keep malformed addresses verbatim so the resolver can report them instead
+---of silently guessing a public-registry provider.
 ---@param source string
 ---@return string
 local function normalize_source(source)
-  return source:gsub("^registry%.terraform%.io/", "")
+  return provider_address.normalize(source) or source
 end
 
 ---@param text string

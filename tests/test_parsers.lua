@@ -165,6 +165,78 @@ provider "registry.terraform.io/hashicorp/google" {
   expect.equality(meta["hashicorp/google"].version_multiple, true)
 end
 
+T["provider_address normalizes public registry hosts and keeps private ones"] = function()
+  H.reset_state()
+  local provider_address = require("tf-docs.provider_address")
+
+  local cases = {
+    { "hashicorp/aws", "hashicorp/aws" },
+    { "registry.terraform.io/hashicorp/aws", "hashicorp/aws" },
+    { "registry.opentofu.org/hashicorp/aws", "hashicorp/aws" },
+    { "Registry.Terraform.io/HashiCorp/AWS", "hashicorp/aws" },
+    { " aws ", "hashicorp/aws" },
+    { "app.terraform.io/acme/custom", "app.terraform.io/acme/custom" },
+    { "a/b/c/d", nil },
+    { "hashicorp//aws", nil },
+    { "", nil },
+  }
+  for _, case in ipairs(cases) do
+    expect.equality(provider_address.normalize(case[1]), case[2])
+  end
+
+  expect.equality(provider_address.is_public("hashicorp/aws"), true)
+  expect.equality(provider_address.is_public("app.terraform.io/acme/custom"), false)
+  expect.equality(provider_address.is_public(nil), false)
+end
+
+T["lockfile normalizes OpenTofu and mixed-case provider addresses"] = function()
+  H.reset_state()
+  local parser = require("tf-docs.lockfile")
+  local text = [[
+provider "registry.opentofu.org/hashicorp/aws" {
+  version = "5.80.0"
+}
+
+provider "Registry.Terraform.io/HashiCorp/Google" {
+  version = "6.1.0"
+}
+
+provider "app.terraform.io/acme/custom" {
+  version = "1.2.3"
+}
+]]
+  local versions = parser.parse_text(text)
+  expect.equality(versions["hashicorp/aws"], "5.80.0")
+  expect.equality(versions["hashicorp/google"], "6.1.0")
+  expect.equality(versions["app.terraform.io/acme/custom"], "1.2.3")
+end
+
+T["lockfile.find_source_by_name sees version-less entries and prefers the default namespace"] = function()
+  H.reset_state()
+  local lockfile = require("tf-docs.lockfile")
+  local versions, meta = lockfile.parse_text([[
+provider "registry.terraform.io/acme/aws" {
+  version = "1.0.0"
+}
+
+provider "registry.terraform.io/hashicorp/aws" {
+}
+
+provider "registry.terraform.io/zeta/google" {
+  version = "1.0.0"
+}
+
+provider "registry.terraform.io/beta/google" {
+  version = "1.0.0"
+}
+]])
+
+  expect.equality(lockfile.find_source_by_name(versions, meta, "aws", "hashicorp"), "hashicorp/aws")
+  expect.equality(lockfile.find_source_by_name(versions, meta, "google", "hashicorp"), "beta/google")
+  expect.equality(lockfile.find_source_by_name(versions, meta, "azurerm", "hashicorp"), nil)
+  expect.equality(lockfile.find_source_by_name(versions, meta, "AWS", "HashiCorp"), "hashicorp/aws")
+end
+
 T["url builder creates resource and data URLs"] = function()
   H.reset_state()
   local url = require("tf-docs.url")

@@ -300,6 +300,13 @@ For a type like `google_compute_instance`:
 3. The workspace root's `.terraform.lock.hcl` is consulted to resolve the version
 4. URL is generated for that `(namespace, name, version)` and opened
 
+Provider addresses are compared case-insensitively, and the public registry
+hostnames `registry.terraform.io` and `registry.opentofu.org` are dropped, so a
+lock file written by OpenTofu still pins the version of `hashicorp/aws`.
+Providers from any other hostname (for example HCP Terraform's
+`app.terraform.io/<org>/<name>` private registry) have no public docs page, so
+they are reported as unresolved instead of producing a broken URL.
+
 Terraform's exact built-in types bypass this provider flow and Registry lookup:
 
 * `terraform_data` opens the official Terraform Developer resource page
@@ -309,7 +316,11 @@ Their trace reports `terraform.io/builtin/terraform` as the provider source.
 
 Fallbacks:
 
-* If `required_providers` is missing: `hashicorp/<provider>` (configurable)
+* If `required_providers` does not declare the provider, the lock file is
+  searched for a provider of the same name (an entry without a version still
+  counts). When several namespaces match, `default_namespace` wins, then the
+  alphabetically first address. With no match, `<default_namespace>/<provider>`
+  (`hashicorp/<provider>`) is used
 * If lockfile is missing: `latest` (configurable)
 * If the provider has no version entry in `.terraform.lock.hcl`, or has more
   than one, tf-docs still resolves a URL using the fallback (or first) version
