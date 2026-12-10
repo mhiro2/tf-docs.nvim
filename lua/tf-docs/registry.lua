@@ -103,6 +103,47 @@ function M._http_get_json(api, timeout_sec, cb)
   end
 end
 
+---@type table<string, fun(result: any)[]>
+local inflight = {}
+
+---Run `start(done)` once per `key`. Callers that arrive with the same key
+---while it is still in flight wait for that run instead of starting another
+---request, and every caller receives the same result.
+---@param key string
+---@param start fun(done: fun(result: any))
+---@param cb fun(result: any)
+local function coalesce(key, start, cb)
+  local waiters = inflight[key]
+  if waiters then
+    waiters[#waiters + 1] = cb
+    return
+  end
+  waiters = { cb }
+  inflight[key] = waiters
+  start(function(result)
+    inflight[key] = nil
+    -- One failing waiter must not cost the others their exactly-once answer:
+    -- run them all, then re-raise the first error.
+    local first_error
+    for _, waiter in ipairs(waiters) do
+      local ok, err = pcall(waiter, result)
+      if not ok and first_error == nil then
+        first_error = err
+      end
+    end
+    if first_error ~= nil then
+      error(first_error, 0)
+    end
+  end)
+end
+
+---@param generation integer
+---@param parts string[]
+---@return string
+local function inflight_key(generation, parts)
+  return tostring(generation) .. "\0" .. table.concat(parts, "\0")
+end
+
 ---Resolve a provider version string to its registry numeric version id.
 ---For "latest", returns the id of the newest known version.
 ---@param source string "namespace/name"
@@ -110,33 +151,48 @@ end
 ---@param timeout_sec number
 ---@param cb fun(version_id: string|nil)
 local function resolve_version_id(source, version, timeout_sec, cb)
+  local function pick(info)
+    if not info then
+      return nil
+    end
+    return version == "latest" and info.latest or info.versions[version]
+  end
+
   local cached = cache.get_provider_versions(source)
   if cached then
-    cb(version == "latest" and cached.latest or cached.versions[version])
+    cb(pick(cached))
     return
   end
 
-  local api = API_BASE .. "/providers/" .. source .. "?include=provider-versions"
-  M._http_get_json(api, timeout_sec, function(data)
-    if not data or type(data.included) ~= "table" then
-      cb(nil)
-      return
-    end
+  local generation = cache.generation()
+  coalesce(inflight_key(generation, { "versions", source }), function(done)
+    local api = API_BASE .. "/providers/" .. source .. "?include=provider-versions"
+    M._http_get_json(api, timeout_sec, function(data)
+      if not data or type(data.included) ~= "table" then
+        done(nil)
+        return
+      end
 
-    local versions = {}
-    local latest_id, latest_ver = nil, nil
-    for _, item in ipairs(data.included) do
-      if item.type == "provider-versions" and item.attributes and item.attributes.version and item.id then
-        local ver = item.attributes.version
-        versions[ver] = item.id
-        if not latest_ver or M._semver_gt(ver, latest_ver) then
-          latest_ver, latest_id = ver, item.id
+      local versions = {}
+      local latest_id, latest_ver = nil, nil
+      for _, item in ipairs(data.included) do
+        if item.type == "provider-versions" and item.attributes and item.attributes.version and item.id then
+          local ver = item.attributes.version
+          versions[ver] = item.id
+          if not latest_ver or M._semver_gt(ver, latest_ver) then
+            latest_ver, latest_id = ver, item.id
+          end
         end
       end
-    end
 
-    cache.set_provider_versions(source, { versions = versions, latest = latest_id })
-    cb(version == "latest" and latest_id or versions[version])
+      local info = { versions = versions, latest = latest_id }
+      if cache.generation() == generation then
+        cache.set_provider_versions(source, info)
+      end
+      done(info)
+    end)
+  end, function(info)
+    cb(pick(info))
   end)
 end
 
@@ -345,21 +401,30 @@ function M.resolve_url(trace, fallback_url, on_done)
     end
   end
 
-  resolve_version_id(source, version, timeout_sec, function(version_id)
-    if not version_id then
-      finish(fallback_url)
-      return
-    end
-    resolve_slug(version_id, category, candidates, timeout_sec, function(slug)
-      if slug then
-        cache.set_slug(cache_key, slug)
-        finish(build_url(source, version, category, slug, fallback_url))
-      else
-        -- Queries succeeded but no candidate matched; nothing better than the
-        -- heuristic. Leave the slug uncached so a transient miss can retry.
-        finish(fallback_url)
+  -- Concurrent opens of the same symbol share one lookup. A cache clear while
+  -- it runs bumps the generation, so the stale result is still delivered to
+  -- its callers but never written into the fresh cache.
+  local generation = cache.generation()
+  coalesce(inflight_key(generation, { "slug", cache_key }), function(settle)
+    resolve_version_id(source, version, timeout_sec, function(version_id)
+      if not version_id then
+        settle(nil)
+        return
       end
+      resolve_slug(version_id, category, candidates, timeout_sec, function(slug)
+        -- A miss stays uncached so a transient failure can retry.
+        if slug and cache.generation() == generation then
+          cache.set_slug(cache_key, slug)
+        end
+        settle(slug)
+      end)
     end)
+  end, function(slug)
+    if slug then
+      finish(build_url(source, version, category, slug, fallback_url))
+    else
+      finish(fallback_url)
+    end
   end)
 end
 

@@ -143,7 +143,9 @@ To route tf-docs -> LSP hover when docs aren't available:
 :TfDocClearCache                                         *:TfDocClearCache*
         Clear all internal resolution caches. Provider and lockfile caches
         normally refresh themselves when files change, including external
-        changes.
+        changes. Registry lookups are kept until this command runs: editing
+        Terraform files keeps every slug already looked up, and only a new
+        symbol or provider version needs a fresh lookup.
 
 :TfDocVersion                                             *:TfDocVersion*
         Display resolved provider versions from .terraform.lock.hcl in a
@@ -323,7 +325,8 @@ enable_registry_lookup                   *tf-docs.nvim-enable_registry_lookup*
         resource and data source of the same name can differ.
         When enabled (default), tf-docs queries the Terraform Registry API for
         the real slug (trying the prefix-stripped slug first, then the full type
-        name) and caches it for the session. If the API does not answer within
+        name) and caches it for the session; concurrent opens of the same
+        symbol share one lookup. If the API does not answer within
         registry_timeout_ms, it falls back to the prefix-stripping heuristic so
         opening docs never blocks; the network result still backfills the cache.
         Requires curl and only applies to public registry "namespace/name"

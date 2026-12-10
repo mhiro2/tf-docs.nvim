@@ -104,21 +104,34 @@ local function expect_stale_list_abort(mutate, expected_message)
   expect.equality(notifications, { { level = "warn", message = expected_message } })
 end
 
-T["setup watches every Terraform source format and the dependency lockfile"] = function()
+T["writing Terraform files and changing directory keep the Registry cache warm"] = function()
   H.reset_state()
   local plugin = require("tf-docs")
+  local cache = require("tf-docs.cache")
 
   plugin.setup()
-  local definitions = vim.api.nvim_get_autocmds({ group = "tf-docs.nvim", event = "BufWritePost" })
-  local patterns = {}
-  for _, def in ipairs(definitions) do
-    if type(def.pattern) == "string" and def.pattern ~= "" then
-      patterns[def.pattern] = true
+  cache.set_slug("slug-key", "instance")
+  cache.set_provider_versions("hashicorp/aws", { versions = { ["5.0.0"] = "1" }, latest = "1" })
+
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local previous_cwd = vim.fn.getcwd()
+  H.with_scratch_buf(
+    { name = vim.fs.joinpath(dir, "main.tf"), lines = { 'resource "aws_instance" "x" {}' } },
+    function()
+      vim.bo.buftype = ""
+      vim.cmd("silent write")
+      vim.cmd.lcd(dir)
     end
-  end
-  expect.equality(patterns["*.tf"], true)
-  expect.equality(patterns["*.tf.json"], true)
-  expect.equality(patterns[".terraform.lock.hcl"], true)
+  )
+  vim.cmd.cd(previous_cwd)
+
+  expect.equality(cache.get_slug("slug-key"), "instance")
+  expect.equality(cache.get_provider_versions("hashicorp/aws").latest, "1")
+  expect.equality(#vim.api.nvim_get_autocmds({ group = "tf-docs.nvim", event = "BufWritePost" }), 0)
+  expect.equality(#vim.api.nvim_get_autocmds({ group = "tf-docs.nvim", event = "DirChanged" }), 0)
+
+  vim.fn.delete(dir, "rf")
 end
 
 T["public resolution keeps scopes and context keyed to concrete buffers"] = function()

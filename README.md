@@ -140,6 +140,9 @@ Now place the cursor inside a Terraform block and press `gK` (or `K` if you opte
 * `:TfDocClearCache`
   Clear all internal resolution caches. Provider and lockfile caches normally
   refresh themselves when files change, including changes made outside Neovim.
+  Registry lookups are kept until this command runs: editing Terraform files
+  keeps every slug already looked up, and only a new symbol or provider version
+  needs a fresh lookup.
 
 ## 🧩 Lua API
 
@@ -350,7 +353,8 @@ differ between a resource and a data source.
 
 With `enable_registry_lookup = true` (default), tf-docs asks the Terraform
 Registry API for the real slug, trying the prefix-stripped slug first and then
-the full type name, and caches the answer for the session. If the API does not
+the full type name, and caches the answer for the session (concurrent opens of
+the same symbol share one lookup). If the API does not
 respond within `registry_timeout_ms`, it falls back to the prefix-stripping
 heuristic so opening docs never blocks — the network result still backfills the
 cache, so the next open for that provider version is instant and correct.

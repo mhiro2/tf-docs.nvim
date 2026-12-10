@@ -10,7 +10,9 @@ local required_cache = {}
 local lockfile_cache = {}
 -- Registry v2 lookups (session-lived, no TTL). Provider version metadata and
 -- resolved doc slugs are stable for a given provider version, so they are kept
--- until an explicit clear (DirChanged / lockfile write / :TfDocClearCache).
+-- until an explicit :TfDocClearCache. Editing Terraform files never clears
+-- them: the required_providers and lockfile entries are validated by file
+-- signature instead.
 ---@type table<string, { versions: table<string, string>, latest: string|nil }>
 local provider_versions_cache = {}
 ---@type table<string, string>
@@ -78,7 +80,17 @@ function M.set_slug(key, slug)
   slug_cache[key] = slug
 end
 
+-- Bumped by every clear() so asynchronous work started before a clear can tell
+-- that its result must not repopulate the fresh cache.
+local generation = 0
+
+---@return integer
+function M.generation()
+  return generation
+end
+
 function M.clear()
+  generation = generation + 1
   required_cache = {}
   lockfile_cache = {}
   provider_versions_cache = {}

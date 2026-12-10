@@ -382,4 +382,102 @@ T["resolve_url falls back to the heuristic URL on timeout"] = function()
   expect.equality(got, GSA_RESOURCE)
 end
 
+---Stub for registry._http_get_json that holds every request until `flush()`,
+---so tests can overlap lookups deterministically.
+local function deferred_http(responses)
+  local pending = {}
+  local requests = {}
+  local respond = fake_http(responses)
+  local function http(api, timeout, cb)
+    requests[#requests + 1] = api
+    pending[#pending + 1] = function()
+      respond(api, timeout, cb)
+    end
+  end
+  local function flush()
+    while #pending > 0 do
+      table.remove(pending, 1)()
+    end
+  end
+  return http, flush, requests
+end
+
+local GSA_TRACE = {
+  kind = "resource",
+  provider_source = "hashicorp/google",
+  provider_version = "7.33.0",
+  type = "google_service_account",
+}
+
+T["resolve_url shares one lookup between concurrent requests"] = function()
+  H.reset_state()
+  local registry = require("tf-docs.registry")
+  local http, flush, requests = deferred_http(google_responses())
+
+  local got = {}
+  H.with_patches({
+    { target = registry, key = "_http_get_json", value = http },
+  }, function()
+    registry.resolve_url(GSA_TRACE, GSA_RESOURCE, function(u)
+      got[#got + 1] = u
+    end)
+    registry.resolve_url(GSA_TRACE, GSA_RESOURCE .. "#email-1", function(u)
+      got[#got + 1] = u
+    end)
+    flush()
+  end)
+
+  -- One version listing plus the two slug candidates, not twice that.
+  expect.equality(#requests, 3)
+  expect.equality(got, { GSA_RESOURCE_FIXED, GSA_RESOURCE_FIXED .. "#email-1" })
+end
+
+T["resolve_url does not repopulate the cache after a clear"] = function()
+  H.reset_state()
+  local cache = require("tf-docs.cache")
+  local registry = require("tf-docs.registry")
+  local http, flush = deferred_http(google_responses())
+
+  local got
+  H.with_patches({
+    { target = registry, key = "_http_get_json", value = http },
+  }, function()
+    registry.resolve_url(GSA_TRACE, GSA_RESOURCE, function(u)
+      got = u
+    end)
+    cache.clear()
+    flush()
+  end)
+
+  expect.equality(got, GSA_RESOURCE_FIXED)
+  expect.equality(cache.get_provider_versions("hashicorp/google"), nil)
+  expect.equality(
+    cache.get_slug(registry._cache_key("hashicorp/google", "7.33.0", "resources", "google_service_account")),
+    nil
+  )
+end
+
+T["resolve_url answers every waiter even when one callback fails"] = function()
+  H.reset_state()
+  local registry = require("tf-docs.registry")
+  local http, flush = deferred_http(google_responses())
+
+  local got
+  H.with_patches({
+    { target = registry, key = "_http_get_json", value = http },
+  }, function()
+    registry.resolve_url(GSA_TRACE, GSA_RESOURCE, function()
+      error("first waiter failed")
+    end)
+    registry.resolve_url(GSA_TRACE, GSA_RESOURCE, function(u)
+      got = u
+    end)
+    local ok, err = pcall(flush)
+    expect.equality(ok, false)
+    expect.equality(tostring(err):find("first waiter failed", 1, true) ~= nil, true)
+  end)
+
+  expect.equality(got, GSA_RESOURCE_FIXED)
+end
+
 return T

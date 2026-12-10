@@ -377,17 +377,6 @@ local function create_autocmds()
       end
     end,
   })
-
-  vim.api.nvim_create_autocmd("DirChanged", {
-    group = group,
-    callback = clear_runtime_cache,
-  })
-
-  vim.api.nvim_create_autocmd("BufWritePost", {
-    group = group,
-    pattern = { "*.tf", "*.tf.json", ".terraform.lock.hcl" },
-    callback = clear_runtime_cache,
-  })
 end
 
 ---@param opts TfDocsOpts|nil
