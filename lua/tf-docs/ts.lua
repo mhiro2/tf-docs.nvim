@@ -334,7 +334,7 @@ local function context_from_ast(bufnr, node)
 end
 
 ---@param bufnr number
----@param cursor_pos integer[]|nil
+---@param cursor_pos integer[]
 ---@return "ok"|"unavailable"|"error", TfDocsContext|nil
 local function get_context_treesitter(bufnr, cursor_pos)
   if not vim.treesitter or not vim.treesitter.get_parser then
@@ -380,9 +380,8 @@ local function get_context_treesitter(bufnr, cursor_pos)
     return "error", nil
   end
 
-  local cursor = cursor_pos or vim.api.nvim_win_get_cursor(0)
-  local row0 = cursor[1] - 1
-  local col0 = cursor[2]
+  local row0 = cursor_pos[1] - 1
+  local col0 = cursor_pos[2]
 
   local ok_node, node = pcall(function()
     return root:named_descendant_for_range(row0, col0, row0, col0)
@@ -555,15 +554,42 @@ local function get_context_fallback(bufnr, cursor)
   return nil
 end
 
+---Cursor of `bufnr` as (1-based row, 0-based col): the current window when
+---the buffer is current, otherwise a window showing it (in the current tab
+---page first, then any other), otherwise the position where the cursor last
+---left it (the `"` mark). Never the cursor of an unrelated window.
 ---@param bufnr number
----@param cursor_pos integer[]|nil
+---@return integer[]|nil
+function M.buffer_cursor(bufnr)
+  if bufnr == 0 or bufnr == vim.api.nvim_get_current_buf() then
+    return vim.api.nvim_win_get_cursor(0)
+  end
+  local winid = vim.fn.bufwinid(bufnr)
+  if winid == -1 then
+    winid = vim.fn.win_findbuf(bufnr)[1] or -1
+  end
+  if winid ~= -1 then
+    return vim.api.nvim_win_get_cursor(winid)
+  end
+  local ok, mark = pcall(vim.api.nvim_buf_get_mark, bufnr, '"')
+  if ok and mark[1] > 0 then
+    return mark
+  end
+  return nil
+end
+
+---@param bufnr number
+---@param cursor_pos integer[]|nil Defaults to the buffer's own cursor (see buffer_cursor).
 ---@return TfDocsContext|nil
 function M.get_context(bufnr, cursor_pos)
-  local cursor = cursor_pos or vim.api.nvim_win_get_cursor(0)
-  local row = cursor[1]
-  if row < 1 then
+  if bufnr == 0 then
+    bufnr = vim.api.nvim_get_current_buf()
+  end
+  local cursor = cursor_pos or M.buffer_cursor(bufnr)
+  if not cursor or cursor[1] < 1 then
     return nil
   end
+  local row = cursor[1]
 
   local cache_hit, cached_context = get_cached_context(bufnr, cursor)
   if cache_hit then

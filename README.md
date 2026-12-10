@@ -151,7 +151,10 @@ module over requiring internal modules (`tf-docs.resolver`, `tf-docs.ui`, …),
 whose layout may change without notice. `open`/`copy_url`/`peek`/`list`/`resolve`
 take an optional `bufnr` (defaults to the current buffer) followed by an
 optional scope `opts` table. `resolve` additionally accepts a precomputed
-cursor `context`; `clear_cache` takes no arguments.
+cursor `context`; `clear_cache` takes no arguments. For a buffer other than the
+current one, the cursor comes from a window showing that buffer (in any tab
+page), or else from where the cursor last left it (the `"` mark), never from
+the current window.
 
 ```lua
 local tf = require("tf-docs")

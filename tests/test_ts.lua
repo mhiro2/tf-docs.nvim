@@ -1290,4 +1290,52 @@ T["ts.list_blocks ignores false headers and accepts a comment-split header"] = f
   expect.equality(resources[2].line, 15)
 end
 
+T["ts.get_context reads the cursor of the target buffer, not the current window"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    'resource "aws_instance" "first" {}',
+    "",
+    'data "aws_ami" "second" {}',
+  }
+
+  local target = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_lines(target, 0, -1, false, lines)
+  local origin_win = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_cursor(origin_win, { 1, 0 })
+
+  H.with_no_treesitter(function()
+    vim.cmd("split")
+    local target_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(target_win, target)
+    vim.api.nvim_win_set_cursor(target_win, { 3, 0 })
+    vim.api.nvim_set_current_win(origin_win)
+
+    -- Shown in another window: that window's cursor is used.
+    expect.equality(ts.get_context(target).kind, "data")
+
+    -- Shown only in another tab page: that window's cursor is still used.
+    vim.cmd("tab split")
+    local tab_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(tab_win, target)
+    vim.api.nvim_win_set_cursor(tab_win, { 1, 0 })
+    vim.api.nvim_win_close(target_win, true)
+    vim.cmd("tabprevious")
+    vim.api.nvim_set_current_win(origin_win)
+    ts.clear_context_cache()
+    expect.equality(vim.fn.bufwinid(target), -1)
+    expect.equality(ts.get_context(target).kind, "resource")
+    vim.api.nvim_win_set_cursor(tab_win, { 3, 0 })
+    target_win = tab_win
+
+    -- Hidden: the position where the cursor last left the buffer is used.
+    vim.api.nvim_win_close(target_win, true)
+    ts.clear_context_cache()
+    expect.equality(vim.fn.bufwinid(target), -1)
+    expect.equality(ts.get_context(target).kind, "data")
+  end)
+
+  vim.api.nvim_buf_delete(target, { force = true })
+end
+
 return T
