@@ -696,6 +696,10 @@ T["ts.get_context fallback does not truncate a module source expression"] = func
 
   expect.equality(ctx.module_source, nil)
   expect.equality(ctx.module_source_reason, "module-source-expression")
+  expect.equality(
+    ctx.module_source_expression,
+    '"terraform-aws-modules/vpc/aws" != "" ? local.primary : local.secondary'
+  )
 end
 
 T["ts.get_context fallback supports one-line blocks"] = function()
@@ -810,6 +814,30 @@ T["ts.get_context fallback rejects module source expressions explicitly"] = func
   expect.equality(ctx.kind, "module")
   expect.equality(ctx.module_source, nil)
   expect.equality(ctx.module_source_reason, "module-source-expression")
+  expect.equality(ctx.module_source_expression, "local.vpc_source")
+end
+
+T["ts.get_context keeps the module source expression text on both paths"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    'module "vpc" {',
+    '  source  = "${var.namespace}/vpc/aws" # trailing comment',
+    '  version = "1.0.0"',
+    "}",
+  }
+  local function context()
+    return H.with_scratch_buf({ lines = lines, cursor = { 1, 0 } }, function(bufnr)
+      return ts.get_context(bufnr)
+    end)
+  end
+
+  local expected = '"${var.namespace}/vpc/aws"'
+  expect.equality(H.with_no_treesitter(context).module_source_expression, expected)
+  if pcall(vim.treesitter.language.add, "terraform") then
+    ts.clear_context_cache()
+    expect.equality(context().module_source_expression, expected)
+  end
 end
 
 T["ts.get_context fallback ignores provider references in comments strings and heredocs"] = function()

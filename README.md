@@ -132,9 +132,10 @@ Now place the cursor inside a Terraform block and press `gK` (or `K` if you opte
 * `:TfDocCopyUrl`
   Resolve and copy the URL to your clipboard.
 * `:TfDocDebug`
-  Print a resolution trace (module directory, workspace root, provider
-  source/version and any version fallback, kind/type, URL, and the error detail
-  when resolution failed). The
+  Print a resolution trace (module directory, workspace root, module source
+  and the variable or local it came from, provider source/version and any
+  version fallback, kind/type, URL, and the error detail when resolution
+  failed). The
   URL is resolved synchronously, so it reflects the registry-corrected slug only
   when it is already cached (see [How the docs slug is resolved](#how-the-docs-slug-is-resolved));
   otherwise it shows the heuristic URL.
@@ -254,8 +255,14 @@ require("tf-docs").setup({
   --   browsable repository URL (the git:: prefix, "?ref=" query, "//subdir",
   --   trailing ".git", and URL credentials are stripped).
   -- Resolved URLs and traces never retain URL userinfo or query parameters.
-  -- The source must be a direct, static quoted literal. Input-variable, local,
-  -- and other expressions are reported as unresolved instead of being guessed.
+  -- The source may be a quoted string, or (Terraform 1.15+, with variables
+  -- declared `const = true`; OpenTofu infers it) `var.<name>`, `local.<name>`,
+  -- or a quoted string interpolating them. Locals may chain through each
+  -- other. A variable takes its `default`; in the root module (the workspace
+  -- root) TF_VAR_<name> overrides it, and terraform.tfvars and *.auto.tfvars
+  -- override both. Values a caller passes to a child module are not read, so
+  -- a child module uses its defaults. Any other expression (function calls,
+  -- conditionals, ...) is reported as unresolved instead of being guessed.
   -- If it can't build a URL, it falls back to "unresolved".
   -- Only http(s) URLs are opened; any other scheme is refused.
   enable_module_docs = true,

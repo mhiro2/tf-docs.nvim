@@ -21,7 +21,7 @@ local SUFFIXES = {
 
 ---@param name string
 ---@return { stem: string, format: "hcl"|"json", shadows: string|nil }|nil
-local function classify(name)
+local function classify_config(name)
   for _, entry in ipairs(SUFFIXES) do
     if #name > #entry.suffix and name:sub(-#entry.suffix) == entry.suffix then
       return { stem = name:sub(1, -#entry.suffix - 1), format = entry.format, shadows = entry.shadows }
@@ -42,12 +42,25 @@ local function is_override(stem)
   return stem == "override" or stem:match("_override$") ~= nil
 end
 
----Configuration files of the module in `module_dir`, in the order Terraform
----and OpenTofu load them: normal files first, then override files, each by
----filename. Modified in-memory buffers count even before they exist on disk.
+---@param name string
+---@return { stem: string, format: "hcl"|"json" }|nil
+local function classify_tfvars(name)
+  if name == "terraform.tfvars" or name:match(".%.auto%.tfvars$") then
+    return { stem = name, format = "hcl" }
+  end
+  if name == "terraform.tfvars.json" or name:match(".%.auto%.tfvars%.json$") then
+    return { stem = name, format = "json" }
+  end
+  return nil
+end
+
+---Files directly in `module_dir` that `classify` accepts, including modified
+---in-memory buffers even before they exist on disk.
 ---@param module_dir string
----@return TfDocsModuleFile[]
-function M.list(module_dir)
+---@param classify fun(name: string): { stem: string, format: "hcl"|"json", shadows: string|nil }|nil
+---@return table<string, TfDocsModuleFile> by_path
+---@return table<string, boolean> shadowed
+local function scan(module_dir, classify)
   local by_path = {} ---@type table<string, TfDocsModuleFile>
   local shadowed = {} ---@type table<string, boolean>
 
@@ -90,7 +103,16 @@ function M.list(module_dir)
   for _, path in ipairs(utils.modified_buffer_paths(module_dir)) do
     add(path, vim.fs.basename(path))
   end
+  return by_path, shadowed
+end
 
+---Configuration files of the module in `module_dir`, in the order Terraform
+---and OpenTofu load them: normal files first, then override files, each by
+---filename. Modified in-memory buffers count even before they exist on disk.
+---@param module_dir string
+---@return TfDocsModuleFile[]
+function M.list(module_dir)
+  local by_path, shadowed = scan(module_dir, classify_config)
   local files = {}
   for path, file in pairs(by_path) do
     if not shadowed[path] then
@@ -100,6 +122,31 @@ function M.list(module_dir)
   table.sort(files, function(a, b)
     if a.override ~= b.override then
       return not a.override
+    end
+    if a.name ~= b.name then
+      return a.name < b.name
+    end
+    return a.path < b.path
+  end)
+  return files
+end
+
+---Variable definition files in `module_dir`, in the order Terraform applies
+---them: terraform.tfvars, terraform.tfvars.json, then *.auto.tfvars and
+---*.auto.tfvars.json by filename. Later files win.
+---@param module_dir string
+---@return TfDocsModuleFile[]
+function M.list_tfvars(module_dir)
+  local by_path = scan(module_dir, classify_tfvars)
+  local rank = { ["terraform.tfvars"] = 1, ["terraform.tfvars.json"] = 2 }
+  local files = {}
+  for _, file in pairs(by_path) do
+    files[#files + 1] = file
+  end
+  table.sort(files, function(a, b)
+    local ra, rb = rank[a.name] or 3, rank[b.name] or 3
+    if ra ~= rb then
+      return ra < rb
     end
     if a.name ~= b.name then
       return a.name < b.name

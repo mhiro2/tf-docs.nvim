@@ -6,6 +6,7 @@ local kinds = require("tf-docs.kinds")
 ---@field kind TfDocsBlockKind
 ---@field type string|nil
 ---@field module_source string|nil
+---@field module_source_expression string|nil Source text of a non-literal module source.
 ---@field module_source_reason string|nil
 ---@field provider_hint string|nil
 ---@field anchor_candidate string|nil
@@ -299,16 +300,14 @@ local function context_from_ast(bufnr, node)
             }
           end
 
-          local module_source = hcl.decode_quoted_literal(vim.trim(source.expression))
-          local module_source_reason
-          if not module_source then
-            module_source_reason = "module-source-expression"
-          end
+          local expression = vim.trim(source.expression)
+          local module_source = hcl.decode_quoted_literal(expression)
           return {
             kind = "module",
             type = nil,
             module_source = module_source,
-            module_source_reason = module_source_reason,
+            module_source_expression = not module_source and expression or nil,
+            module_source_reason = not module_source and "module-source-expression" or nil,
             anchor_candidate = anchor,
           }
         end
@@ -538,6 +537,7 @@ local function get_context_fallback(bufnr, cursor)
           kind = "module",
           type = nil,
           module_source = block.module_source,
+          module_source_expression = block.module_source_expression,
           module_source_reason = block.module_source_reason,
           anchor_candidate = anchor,
         }

@@ -7,6 +7,8 @@ local M = {}
 ---@type table<string, TfDocsCacheEntry>
 local required_cache = {}
 ---@type table<string, TfDocsCacheEntry>
+local scope_cache = {}
+---@type table<string, TfDocsCacheEntry>
 local lockfile_cache = {}
 -- Registry v2 lookups (session-lived, no TTL). Provider version metadata and
 -- resolved doc slugs are stable for a given provider version, so they are kept
@@ -34,6 +36,24 @@ end
 ---@param signature string
 function M.set_required(module_dir, value, signature)
   required_cache[module_dir] = { value = value, signature = signature }
+end
+
+---@param module_dir string
+---@param signature string
+---@return TfDocsStaticScope|nil
+function M.get_scope(module_dir, signature)
+  local entry = scope_cache[module_dir]
+  if entry and entry.signature == signature then
+    return entry.value
+  end
+  return nil
+end
+
+---@param module_dir string
+---@param value TfDocsStaticScope
+---@param signature string
+function M.set_scope(module_dir, value, signature)
+  scope_cache[module_dir] = { value = value, signature = signature }
 end
 
 ---@param workspace_root string
@@ -92,6 +112,7 @@ end
 function M.clear()
   generation = generation + 1
   required_cache = {}
+  scope_cache = {}
   lockfile_cache = {}
   provider_versions_cache = {}
   slug_cache = {}

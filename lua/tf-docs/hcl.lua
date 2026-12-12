@@ -88,7 +88,8 @@ end
 ---@field col number
 ---@field line_first boolean
 ---@field static boolean|nil
----@field end_line number|nil Last line of a heredoc (its closing delimiter).
+---@field end_line number|nil Line of the token's last character (a heredoc's closing delimiter).
+---@field end_col number|nil 0-based column just past the token's last character.
 
 ---@class TfDocsHclStructuralBlock
 ---@field kind TfDocsBlockKind
@@ -101,6 +102,7 @@ end
 ---@field open_token number
 ---@field close_token number
 ---@field module_source string|nil
+---@field module_source_expression string|nil Source text of a non-literal module source.
 ---@field module_source_reason string|nil
 ---@field provider_hint string|nil
 
@@ -242,59 +244,165 @@ local function provider_reference_at(tokens, index, close_token)
   return provider.value
 end
 
+local OPENING = { ["{"] = true, ["["] = true, ["("] = true }
+local CLOSING = { ["}"] = true, ["]"] = true, [")"] = true }
+
+---Index of the bracket that closes the one at `open`, or `limit - 1` when it
+---is not closed before `limit`.
+---@param tokens TfDocsHclStructuralToken[]
+---@param open integer
+---@param limit integer
+---@return integer
+local function matching_close(tokens, open, limit)
+  local depth = 0
+  for index = open, limit - 1 do
+    local token = tokens[index]
+    if token.kind == "symbol" then
+      if OPENING[token.value] then
+        depth = depth + 1
+      elseif CLOSING[token.value] then
+        depth = depth - 1
+        if depth == 0 then
+          return index
+        end
+      end
+    end
+  end
+  return limit - 1
+end
+
+---Index of the last token of the expression starting at `first`. It ends
+---before a `,` or the next body item at its own bracket depth (object
+---elements and body items), or at `close_token`.
+---@param tokens TfDocsHclStructuralToken[]
+---@param first integer
+---@param close_token integer
+---@return integer
+local function expression_last(tokens, first, close_token)
+  local index = first
+  while index < close_token - 1 do
+    local token = tokens[index]
+    if token.kind == "symbol" and OPENING[token.value] then
+      index = matching_close(tokens, index, close_token)
+    end
+    if
+      index >= close_token - 1
+      or is_symbol(tokens[index + 1], ",")
+      or starts_body_item(tokens, index + 1, close_token)
+    then
+      return math.min(index, close_token - 1)
+    end
+    index = index + 1
+  end
+  return close_token - 1
+end
+
+---@class TfDocsHclAttribute
+---@field name string
+---@field first integer Index of the value's first token.
+---@field last integer Index of the value's last token.
+
+---@class TfDocsHclBlock
+---@field type string
+---@field labels string[]
+---@field line number
+---@field open integer Index of the body's `{`.
+---@field close integer Index of the body's `}`.
+
+---Attributes and blocks directly in the body between `open_token` and
+---`close_token` (exclusive). Pass 0 and `#tokens + 1` for a whole file.
+---Values never contribute items, so object elements stay inside their
+---attribute. Object constructors use the same `name = value` form, so this
+---also lists the elements of an object whose braces are passed in.
+---@param tokens TfDocsHclStructuralToken[]
+---@param open_token integer
+---@param close_token integer
+---@return { attributes: TfDocsHclAttribute[], blocks: TfDocsHclBlock[] }
+function M.body_items(tokens, open_token, close_token)
+  local attributes = {} ---@type TfDocsHclAttribute[]
+  local blocks = {} ---@type TfDocsHclBlock[]
+  local index = open_token + 1
+  while index < close_token do
+    local token = tokens[index]
+    if token.kind == "ident" and is_symbol(tokens[index + 1], "=") and index + 2 < close_token then
+      local last = expression_last(tokens, index + 2, close_token)
+      attributes[#attributes + 1] = { name = token.value, first = index + 2, last = last }
+      index = last + 1
+    elseif token.kind == "ident" then
+      local labels = {}
+      local cursor = index + 1
+      while cursor < close_token and (tokens[cursor].kind == "ident" or tokens[cursor].kind == "string") do
+        labels[#labels + 1] = tokens[cursor].value or ""
+        cursor = cursor + 1
+      end
+      if cursor < close_token and is_symbol(tokens[cursor], "{") then
+        local close = matching_close(tokens, cursor, close_token)
+        blocks[#blocks + 1] = { type = token.value, labels = labels, line = token.line, open = cursor, close = close }
+        index = close + 1
+      else
+        index = index + 1
+      end
+    elseif token.kind == "symbol" and OPENING[token.value] then
+      index = matching_close(tokens, index, close_token) + 1
+    else
+      index = index + 1
+    end
+  end
+  return { attributes = attributes, blocks = blocks }
+end
+
+---Source text between two 1-based lines and 0-based columns (end exclusive).
+---@param lines string[]
+---@param start_line number
+---@param start_col number
+---@param end_line number
+---@param end_col number
+---@return string
+local function text_range(lines, start_line, start_col, end_line, end_col)
+  if start_line == end_line then
+    return (lines[start_line] or ""):sub(start_col + 1, end_col)
+  end
+  local out = { (lines[start_line] or ""):sub(start_col + 1) }
+  for line = start_line + 1, end_line - 1 do
+    out[#out + 1] = lines[line] or ""
+  end
+  out[#out + 1] = (lines[end_line] or ""):sub(1, end_col)
+  return table.concat(out, "\n")
+end
+
+---Source text of the tokens `first..last`, or nil when the last one never
+---ends (an unterminated heredoc).
+---@param lines string[]
+---@param tokens TfDocsHclStructuralToken[]
+---@param first integer
+---@param last integer
+---@return string|nil
+function M.token_text(lines, tokens, first, last)
+  local head, tail = tokens[first], tokens[last]
+  if not head or not tail or not tail.end_col then
+    return nil
+  end
+  return text_range(lines, head.line, head.col, tail.end_line or tail.line, tail.end_col)
+end
+
 ---@param block TfDocsHclStructuralBlock
 ---@param tokens TfDocsHclStructuralToken[]
-local function populate_structural_attributes(block, tokens)
-  local curly_depth = 0
-  local square_depth = 0
-  local paren_depth = 0
-  local index = block.open_token + 1
-
-  while index < block.close_token do
-    local token = tokens[index]
-    local at_body_level = curly_depth == 0 and square_depth == 0 and paren_depth == 0
-    local next_token = tokens[index + 1]
-
-    if
-      at_body_level
-      and token.kind == "ident"
-      and next_token
-      and next_token.kind == "symbol"
-      and next_token.value == "="
-    then
-      local value = tokens[index + 2]
-      if block.kind == "module" and token.value == "source" and block.module_source_reason == nil then
-        local expression_is_literal = value
-          and value.kind == "string"
-          and value.static
-          and expression_ends_at(tokens, index + 2, block.close_token)
-        if expression_is_literal then
+---@param lines string[]
+local function populate_structural_attributes(block, tokens, lines)
+  for _, attribute in ipairs(M.body_items(tokens, block.open_token, block.close_token).attributes) do
+    if block.kind == "module" and attribute.name == "source" then
+      if block.module_source == nil and block.module_source_reason == nil then
+        local value = tokens[attribute.first]
+        if attribute.first == attribute.last and value.kind == "string" and value.static then
           block.module_source = value.value
         else
+          block.module_source_expression = M.token_text(lines, tokens, attribute.first, attribute.last)
           block.module_source_reason = "module-source-expression"
         end
-      elseif block.kind ~= "module" and token.value == "provider" and block.provider_hint == nil then
-        block.provider_hint = provider_reference_at(tokens, index + 2, block.close_token)
       end
+    elseif block.kind ~= "module" and attribute.name == "provider" and block.provider_hint == nil then
+      block.provider_hint = provider_reference_at(tokens, attribute.first, block.close_token)
     end
-
-    if token.kind == "symbol" then
-      if token.value == "{" then
-        curly_depth = curly_depth + 1
-      elseif token.value == "}" then
-        curly_depth = math.max(0, curly_depth - 1)
-      elseif token.value == "[" then
-        square_depth = square_depth + 1
-      elseif token.value == "]" then
-        square_depth = math.max(0, square_depth - 1)
-      elseif token.value == "(" then
-        paren_depth = paren_depth + 1
-      elseif token.value == ")" then
-        paren_depth = math.max(0, paren_depth - 1)
-      end
-    end
-
-    index = index + 1
   end
 
   if block.kind == "module" and block.module_source == nil and block.module_source_reason == nil then
@@ -326,6 +434,7 @@ scan_structural_tokens = function(lines)
       delimiter_line = heredoc.allow_indent and delimiter_line:gsub("^[ \t]*", "") or delimiter_line
       if delimiter_line == heredoc.delimiter then
         heredoc.token.end_line = line_number
+        heredoc.token.end_col = #line
         heredoc = nil
       end
     else
@@ -396,6 +505,8 @@ scan_structural_tokens = function(lines)
                 value = value,
                 line = quote.line,
                 col = quote.col,
+                end_line = line_number,
+                end_col = index - 1,
                 line_first = quote.line_first,
                 static = value ~= nil,
               })
@@ -447,6 +558,8 @@ scan_structural_tokens = function(lines)
               value = ch,
               line = line_number,
               col = index - 1,
+              end_line = line_number,
+              end_col = index,
               line_first = not seen_code,
             })
             seen_code = true
@@ -465,6 +578,8 @@ scan_structural_tokens = function(lines)
             value = line:sub(start, index - 1),
             line = line_number,
             col = start - 1,
+            end_line = line_number,
+            end_col = index - 1,
             line_first = not seen_code,
           })
           seen_code = true
@@ -474,6 +589,8 @@ scan_structural_tokens = function(lines)
             value = ch,
             line = line_number,
             col = index - 1,
+            end_line = line_number,
+            end_col = index,
             line_first = not seen_code,
           })
           seen_code = true
@@ -488,6 +605,13 @@ scan_structural_tokens = function(lines)
   end
 
   return tokens, line_tokens
+end
+
+---Structural tokens of `lines`, with positions; see M.body_items.
+---@param lines string[]
+---@return TfDocsHclStructuralToken[]
+function M.scan_tokens(lines)
+  return (scan_structural_tokens(lines))
 end
 
 ---@param lines string[]
@@ -536,7 +660,7 @@ function M.scan_structure(lines)
         active.end_line = token.line
         active.end_col = token.col
         active.close_token = index
-        populate_structural_attributes(active, tokens)
+        populate_structural_attributes(active, tokens, lines)
         active = nil
       end
       depth = math.max(0, depth - 1)
@@ -544,7 +668,7 @@ function M.scan_structure(lines)
   end
 
   if active then
-    populate_structural_attributes(active, tokens)
+    populate_structural_attributes(active, tokens, lines)
   end
 
   return { tokens = tokens, line_tokens = line_tokens, blocks = blocks }

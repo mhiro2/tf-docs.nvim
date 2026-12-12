@@ -3,6 +3,7 @@ local lockfile = require("tf-docs.lockfile")
 local provider_address = require("tf-docs.provider_address")
 local required_providers = require("tf-docs.required_providers")
 local root = require("tf-docs.root")
+local static_eval = require("tf-docs.static_eval")
 local ts = require("tf-docs.ts")
 local url = require("tf-docs.url")
 
@@ -24,6 +25,7 @@ local M = {}
 ---@field kind string|nil
 ---@field type string|nil
 ---@field module_source string|nil Normalized module source without credentials or query parameters.
+---@field module_source_expression string|nil The variable/local expression the module source came from.
 ---@field module_source_reason string|nil
 ---@field provider string|nil
 ---@field provider_source string|nil
@@ -95,10 +97,20 @@ function M.resolve(bufnr, opts)
       return nil, trace
     end
 
-    local module_url, safe_source = url.module_url(context.module_source or "")
+    local module_source = context.module_source
+    local expression = context.module_source_expression
+    if not module_source and expression then
+      trace.module_source_expression = expression
+      module_source = static_eval.evaluate(expression, static_eval.scope(module_dir, workspace_root))
+      if module_source then
+        trace.module_source_reason = nil
+      end
+    end
+
+    local module_url, safe_source = url.module_url(module_source or "")
     trace.module_source = safe_source
     if not module_url then
-      trace.reason = context.module_source_reason or "module-source-unresolved"
+      trace.reason = trace.module_source_reason or "module-source-unresolved"
       return nil, trace
     end
 
