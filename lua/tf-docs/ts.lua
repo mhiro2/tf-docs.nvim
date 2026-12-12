@@ -3,7 +3,7 @@ local hcl = require("tf-docs.hcl")
 local kinds = require("tf-docs.kinds")
 
 ---@class TfDocsContext
----@field kind TfDocsBlockKind
+---@field kind TfDocsContextKind
 ---@field type string|nil
 ---@field module_source string|nil
 ---@field module_source_expression string|nil Source text of a non-literal module source.
@@ -580,6 +580,50 @@ local function get_context_fallback(bufnr, cursor)
   return nil
 end
 
+---Context for a provider-defined function call name under the cursor, such as
+---`provider::aws::arn_parse`. Function calls can appear in any expression, so
+---this is checked before (and independently of) the enclosing block.
+---@param bufnr number
+---@param cursor integer[]
+---@return TfDocsContext|nil
+local function function_context(bufnr, cursor)
+  local row, col = cursor[1], cursor[2]
+  local line = vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1]
+  if not line or not line:find("provider::", 1, true) then
+    return nil
+  end
+
+  -- Tokenize the whole buffer so comments, strings, and heredocs that merely
+  -- mention a function never count as a call.
+  local _, line_tokens = hcl.scan_tokens(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+  local tokens = line_tokens[row] or {}
+  for index, token in ipairs(tokens) do
+    if token.kind == "ident" and token.value == "provider" and token.col <= col then
+      -- provider::<local name>::<function>, or OpenTofu's
+      -- provider::<local name>::<alias>::<function>; the parts are adjacent.
+      local names = {}
+      local cursor_index = index
+      while
+        is_symbol(tokens[cursor_index + 1], ":")
+        and is_symbol(tokens[cursor_index + 2], ":")
+        and tokens[cursor_index + 3]
+        and tokens[cursor_index + 3].kind == "ident"
+        and tokens[cursor_index + 1].col == tokens[cursor_index].end_col
+        and tokens[cursor_index + 2].col == tokens[cursor_index + 1].end_col
+        and tokens[cursor_index + 3].col == tokens[cursor_index + 2].end_col
+      do
+        names[#names + 1] = tokens[cursor_index + 3].value
+        cursor_index = cursor_index + 3
+      end
+      local last = tokens[cursor_index]
+      if (#names == 2 or #names == 3) and is_symbol(tokens[cursor_index + 1], "(") and col < last.end_col then
+        return { kind = "function", type = names[#names], provider_hint = names[1] }
+      end
+    end
+  end
+  return nil
+end
+
 ---Cursor of `bufnr` as (1-based row, 0-based col): the current window when
 ---the buffer is current, otherwise a window showing it (in the current tab
 ---page first, then any other), otherwise the position where the cursor last
@@ -622,16 +666,22 @@ function M.get_context(bufnr, cursor_pos)
     return cached_context
   end
 
-  local treesitter_status, treesitter_context = get_context_treesitter(bufnr, cursor)
-  if treesitter_status == "ok" then
-    set_cached_context(bufnr, cursor, treesitter_context)
-    return treesitter_context
-  end
-
   local line_count = vim.api.nvim_buf_line_count(bufnr)
   if line_count == 0 or row > line_count then
     set_cached_context(bufnr, cursor, nil)
     return nil
+  end
+
+  local called = function_context(bufnr, cursor)
+  if called then
+    set_cached_context(bufnr, cursor, called)
+    return called
+  end
+
+  local treesitter_status, treesitter_context = get_context_treesitter(bufnr, cursor)
+  if treesitter_status == "ok" then
+    set_cached_context(bufnr, cursor, treesitter_context)
+    return treesitter_context
   end
 
   local context = get_context_fallback(bufnr, cursor)

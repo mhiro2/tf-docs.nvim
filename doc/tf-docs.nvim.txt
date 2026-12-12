@@ -31,6 +31,7 @@ Features:
 - Open docs for resource/data/ephemeral/action/list/module blocks under cursor
 - Open a provider's docs index from its provider block or required_providers
   entry
+- Open docs for provider-defined function calls (provider::aws::arn_parse)
 - Resolve provider source (namespace/name) from required_providers
 - Resolve provider version from .terraform.lock.hcl
 - Best-effort deep linking to the argument/block under cursor (#anchor)
@@ -128,7 +129,8 @@ To route tf-docs -> LSP hover when docs aren't available:
         Print a resolution trace showing:
           - module directory
           - workspace root
-          - kind (resource/data/ephemeral/action/list/module/provider)
+          - kind (resource/data/ephemeral/action/list/module/provider/
+            function)
           - type name
           - module source, and the variable or local it came from
           - provider source (namespace/name)
@@ -439,8 +441,8 @@ Providers from any other hostname (for example HCP Terraform's
 app.terraform.io/<org>/<name> private registry) have no public docs page, so
 they are reported as unresolved instead of producing a broken URL.
 
-The exact built-in types `terraform_data` and `terraform_remote_state` bypass
-required_providers, the lockfile, and Registry lookup. They open the official
+The exact built-in types `terraform_data` and `terraform_remote_state`, and
+the built-in provider's functions, bypass the lockfile and Registry lookup. They open the official
 Terraform Developer pages and report `terraform.io/builtin/terraform` in the
 trace.
 
@@ -564,6 +566,26 @@ Provider configuration example:
 
 Opens the provider's docs index, with the version from the lock file:
   https://registry.terraform.io/providers/mycorp/mycloud/<version>/docs
+
+Provider-defined function example (Terraform 1.8+ / OpenTofu 1.7+; cursor on
+the function name):
+>terraform
+  locals {
+    region = provider::aws::arn_parse(var.arn).region
+  }
+<
+
+Opens:
+  https://registry.terraform.io/providers/hashicorp/aws/<version>/docs/
+  functions/arn_parse
+
+The local name between provider:: and :: resolves through required_providers
+and the lock file like a block's provider does. OpenTofu's
+provider::<name>::<alias>::<function>(...) form works too. Only a call
+counts: a mention in a comment or a string, or a name without `(`, does not.
+The built-in provider's functions (terraform.io/builtin/terraform under any
+local name, or an undeclared `terraform`) open
+https://developer.hashicorp.com/terraform/language/functions/terraform-<name>.
 
 Anchors (best-effort):
 If your cursor is on `boot_disk` inside `google_compute_instance`, tf-docs may

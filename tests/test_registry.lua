@@ -127,6 +127,7 @@ T["resolve_cached_url uses the Registry category for every provider-backed kind"
     ephemeral = "ephemeral-resources",
     action = "actions",
     list = "list-resources",
+    ["function"] = "functions",
   }
 
   for kind, category in pairs(categories) do

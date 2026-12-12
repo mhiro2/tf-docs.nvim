@@ -1,7 +1,8 @@
 local M = {}
 
 ---@alias TfDocsBlockKind "resource"|"data"|"ephemeral"|"action"|"list"|"module"|"provider"|"terraform"
----@alias TfDocsCategory "resources"|"data-sources"|"ephemeral-resources"|"actions"|"list-resources"
+---@alias TfDocsContextKind TfDocsBlockKind|"function"
+---@alias TfDocsCategory "resources"|"data-sources"|"ephemeral-resources"|"actions"|"list-resources"|"functions"
 
 local DOC_CATEGORIES = {
   resource = "resources",
@@ -20,16 +21,21 @@ local OTHER_BLOCK_LABELS = {
   terraform = 0,
 }
 
+---Registry docs category of a context kind: provider-backed blocks, and
+---provider-defined functions (`provider::<name>::<function>`).
 ---@param kind string|nil
 ---@return TfDocsCategory|nil
 function M.docs_category(kind)
+  if kind == "function" then
+    return "functions"
+  end
   return kind and DOC_CATEGORIES[kind] or nil
 end
 
 ---@param kind string|nil
 ---@return boolean
 function M.is_provider_backed(kind)
-  return M.docs_category(kind) ~= nil
+  return kind ~= nil and DOC_CATEGORIES[kind] ~= nil
 end
 
 ---Number of labels a supported top-level block takes, or nil when tf-docs does

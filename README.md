@@ -42,6 +42,8 @@ This is designed to eliminate repeated Google searches and reduce context switch
   - `module "<NAME>" { source = "..." }` *(best-effort)*
   - `provider "<NAME>" { ... }` and each `required_providers` entry (the
     provider's docs index)
+  - Provider-defined function calls such as `provider::aws::arn_parse(...)`,
+    in any expression
 - 🧭 Resolve provider source (`namespace/name`) from the buffer's module directory, including OpenTofu `.tofu` files
 - 🔒 Resolve provider version from the detected workspace root
 - 🔗 Best-effort deep linking to the argument/block under cursor (`#anchor`, allowlist-based)
@@ -350,6 +352,9 @@ Terraform's exact built-in types bypass this provider flow and Registry lookup:
 
 * `terraform_data` opens the official Terraform Developer resource page
 * `terraform_remote_state` opens the official Terraform Developer data-source page
+* functions of the built-in provider (`terraform.io/builtin/terraform`, under
+  any local name, or an undeclared `terraform`) open the official Terraform
+  Developer function page
 
 Their trace reports `terraform.io/builtin/terraform` as the provider source.
 
@@ -534,6 +539,29 @@ than the discontinued `hashicorp/terraform` provider pages:
 
 * `https://developer.hashicorp.com/terraform/language/resources/terraform-data`
 * `https://developer.hashicorp.com/terraform/language/state/remote-state-data`
+
+The built-in provider's functions, such as
+`provider::terraform::encode_tfvars(...)`, open
+`https://developer.hashicorp.com/terraform/language/functions/terraform-<name>`.
+
+### Provider-defined functions (Terraform 1.8+ / OpenTofu 1.7+)
+
+```hcl
+locals {
+  region = provider::aws::arn_parse(var.arn).region
+  #        ^ cursor on the function name
+}
+```
+
+Opens:
+
+* `https://registry.terraform.io/providers/hashicorp/aws/<version>/docs/functions/arn_parse`
+
+The local name between `provider::` and `::` resolves through
+`required_providers` and the lock file like a block's provider does.
+OpenTofu's `provider::<name>::<alias>::<function>(...)` form works too. Only a
+call counts: a mention in a comment or a string, or a name without `(`, does
+not.
 
 ### Custom provider source
 

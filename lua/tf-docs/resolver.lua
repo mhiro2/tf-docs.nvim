@@ -9,6 +9,8 @@ local url = require("tf-docs.url")
 
 local M = {}
 
+local BUILTIN_PROVIDER = "terraform.io/builtin/terraform"
+
 ---@class TfDocsResolveOpts: TfDocsScopeOpts
 ---@field context? TfDocsContext
 
@@ -121,7 +123,7 @@ function M.resolve(bufnr, opts)
   local builtin_url = url.builtin_url(context.kind, context.type)
   if builtin_url then
     trace.provider = "terraform"
-    trace.provider_source = "terraform.io/builtin/terraform"
+    trace.provider_source = BUILTIN_PROVIDER
     trace.url = builtin_url
     return builtin_url, trace
   end
@@ -134,6 +136,21 @@ function M.resolve(bufnr, opts)
   trace.provider = provider
 
   local required = required_providers.resolve(module_dir, workspace_root)
+
+  -- The built-in provider's functions are documented with the language. A
+  -- module names it in required_providers, under any local name; an
+  -- undeclared `terraform` can only mean it, since hashicorp/terraform has no
+  -- functions.
+  if
+    context.kind == "function"
+    and context.type
+    and (required[provider] == BUILTIN_PROVIDER or (provider == "terraform" and required[provider] == nil))
+  then
+    trace.provider_source = BUILTIN_PROVIDER
+    trace.url = url.builtin_function_url(context.type)
+    return trace.url, trace
+  end
+
   local lock = lockfile.resolve(workspace_root)
 
   local source = required[provider]
@@ -181,6 +198,8 @@ function M.resolve(bufnr, opts)
   local base_url
   if context.kind == "provider" then
     base_url = url.provider_base(source, version)
+  elseif context.kind == "function" and context.type then
+    base_url = url.docs_url(source, version, "functions", context.type)
   elseif context.type then
     base_url = url.provider_doc_url(context.kind, source, version, context.type, type_prefix)
   end

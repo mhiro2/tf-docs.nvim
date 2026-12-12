@@ -593,11 +593,12 @@ scan_structural_tokens = function(lines)
   return tokens, line_tokens
 end
 
----Structural tokens of `lines`, with positions; see M.body_items.
+---Structural tokens of `lines`, with positions (see M.body_items), and the
+---same tokens grouped by line.
 ---@param lines string[]
----@return TfDocsHclStructuralToken[]
+---@return TfDocsHclStructuralToken[], table<number, TfDocsHclStructuralToken[]>
 function M.scan_tokens(lines)
-  return (scan_structural_tokens(lines))
+  return scan_structural_tokens(lines)
 end
 
 ---@param lines string[]
