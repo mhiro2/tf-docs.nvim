@@ -1339,6 +1339,71 @@ T["ts.list_blocks lists provider blocks but not terraform blocks"] = function()
   expect.equality(blocks, { { kind = "provider", type = nil, name = "aws", line = 2, col = 0 } })
 end
 
+T["ts.get_context detects provider-defined function calls anywhere"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    "locals {",
+    "  region = provider::aws::arn_parse(var.arn).region",
+    "}",
+    'resource "aws_instance" "x" {',
+    "  user_data = provider::terraform::encode_tfvars({ a = 1 })",
+    "  tags      = myprovider::aws::arn_parse(var.arn)",
+    "}",
+    "locals {",
+    "  east = provider::aws::east::arn_parse(var.arn)",
+    "  name = provider::my-helper::parse-arn(var.arn)",
+    '  note = "provider::aws::arn_parse(x)" # provider::aws::arn_parse(y)',
+    "  bare = provider::aws::arn_parse",
+    "}",
+  }
+  local line2 = lines[2]
+  local cases = {
+    { 2, line2:find("provider::", 1, true) - 1, { kind = "function", type = "arn_parse", provider_hint = "aws" } },
+    { 2, line2:find("::aws", 1, true) - 1, { kind = "function", type = "arn_parse", provider_hint = "aws" } },
+    { 2, line2:find("parse", 1, true) - 1, { kind = "function", type = "arn_parse", provider_hint = "aws" } },
+    { 2, line2:find("(", 1, true) - 1, nil },
+    { 2, line2:find("var", 1, true) - 1, nil },
+    {
+      5,
+      lines[5]:find("encode", 1, true) - 1,
+      { kind = "function", type = "encode_tfvars", provider_hint = "terraform" },
+    },
+    { 9, lines[9]:find("::east", 1, true) + 1, { kind = "function", type = "arn_parse", provider_hint = "aws" } },
+    { 9, lines[9]:find("arn_", 1, true) - 1, { kind = "function", type = "arn_parse", provider_hint = "aws" } },
+    { 10, lines[10]:find("arn", 1, true) - 1, { kind = "function", type = "parse-arn", provider_hint = "my-helper" } },
+    { 11, lines[11]:find("arn_parse(x", 1, true) - 1, nil },
+    { 11, lines[11]:find("arn_parse(y", 1, true) - 1, nil },
+    { 12, lines[12]:find("arn", 1, true) - 1, nil },
+  }
+
+  local function contexts()
+    return H.with_scratch_buf({ lines = lines }, function(bufnr)
+      local got = {}
+      for _, case in ipairs(cases) do
+        got[#got + 1] = ts.get_context(bufnr, { case[1], case[2] }) or false
+      end
+      -- Not a provider function: the enclosing resource wins.
+      local resource = ts.get_context(bufnr, { 6, lines[6]:find("arn_parse", 1, true) - 1 })
+      got[#got + 1] = resource and resource.kind
+      return got
+    end)
+  end
+
+  local expected = {}
+  for _, case in ipairs(cases) do
+    expected[#expected + 1] = case[3] or false
+  end
+  expected[#expected + 1] = "resource"
+
+  expect.equality(H.with_no_treesitter(contexts), expected)
+  if pcall(vim.treesitter.language.add, "terraform") then
+    ts.clear_context_cache()
+    vim.bo.filetype = "terraform"
+    expect.equality(contexts(), expected)
+  end
+end
+
 T["ts.list_blocks returns empty table when no blocks found"] = function()
   H.reset_state()
   local ts = require("tf-docs.ts")
