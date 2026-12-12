@@ -35,6 +35,7 @@ local unresolved_reason_messages = {
   ["module-source-missing"] = "Module block has no source attribute",
   ["module-source-unresolved"] = "Unable to resolve module source URL under cursor",
   ["provider-unresolved"] = "Unable to infer provider from block type under cursor",
+  ["provider-source-expression"] = "Provider source in required_providers has no static value, and .terraform.lock.hcl does not name exactly one matching provider",
   ["provider-source-unsupported"] = "Provider source is not on a public registry; only registry.terraform.io and registry.opentofu.org providers have docs",
   ["url-unresolved"] = "Unable to build Terraform docs URL from current context",
   ["list-context-unresolved"] = "Unable to resolve context for the selected Terraform block",

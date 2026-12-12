@@ -268,6 +268,56 @@ T["source-less override uses the implied provider instead of a stale lockfile so
   vim.fn.delete(workspace_root, "rf")
 end
 
+T["resolver falls back to the lock file for a source expression without a static value"] = function()
+  H.reset_state()
+  local resolver = require("tf-docs.resolver")
+
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  vim.fn.writefile({
+    "terraform { required_providers {",
+    "  aws    = { source = var.aws_source }",
+    "  google = { source = var.google_source }",
+    "  http   = { source = var.http_source }",
+    "} }",
+  }, vim.fs.joinpath(workspace_root, "main.tf"))
+  vim.fn.writefile({
+    'provider "registry.terraform.io/acme/aws" {',
+    '  version = "1.2.3"',
+    "}",
+    'provider "registry.terraform.io/hashicorp/http" {',
+    '  version = "3.0.0"',
+    "}",
+    'provider "registry.terraform.io/acme/http" {',
+    '  version = "1.0.0"',
+    "}",
+  }, vim.fs.joinpath(workspace_root, ".terraform.lock.hcl"))
+  local scope = { module_dir = workspace_root, workspace_root = workspace_root }
+
+  local resolved_url, trace =
+    resolver.resolve(0, vim.tbl_extend("force", scope, { context = { kind = "resource", type = "aws_instance" } }))
+  expect.equality(resolved_url, "https://registry.terraform.io/providers/acme/aws/1.2.3/docs/resources/instance")
+  expect.equality(trace.provider_source, "acme/aws")
+
+  local unresolved_url, unresolved = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scope, { context = { kind = "resource", type = "google_compute_instance" } })
+  )
+  expect.equality(unresolved_url, nil)
+  expect.equality(unresolved.provider, "google")
+  expect.equality(unresolved.reason, "provider-source-expression")
+
+  -- Two locked namespaces: the expression may pick either, so none is guessed.
+  local ambiguous_url, ambiguous = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scope, { context = { kind = "data", type = "http", provider_hint = "http" } })
+  )
+  expect.equality(ambiguous_url, nil)
+  expect.equality(ambiguous.reason, "provider-source-expression")
+
+  vim.fn.delete(workspace_root, "rf")
+end
+
 T["resolver uses versions from an OpenTofu dependency lock file"] = function()
   H.reset_state()
   local resolver = require("tf-docs.resolver")

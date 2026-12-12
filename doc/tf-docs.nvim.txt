@@ -402,9 +402,16 @@ are ignored. As in OpenTofu, a .tofu file hides the .tf file with the same
 name, and .tofu.json hides .tf.json, so a module that ships .tofu files
 resolves the way OpenTofu reads it. Normal files are processed first;
 override files (override.tf or *_override.tf, with any of the four
-extensions) are then applied in filename order. A
-provider declaration without an explicit source clears an earlier source and
-uses the implied hashicorp/<local-name> address.
+extensions) are then applied in filename order. A provider declaration
+without an explicit source clears an earlier source and uses the implied
+hashicorp/<local-name> address.
+
+Terraform 1.17+ also accepts input variables and local values in a provider
+source. tf-docs evaluates var.<name>, local.<name>, and quoted strings
+interpolating them the same way as a module source (see
+|tf-docs.nvim-enable_module_docs|). A source with no static value uses the
+lock file's address when exactly one locked provider has that name, and is
+reported as unresolved (provider-source-expression) otherwise.
 
 scope_resolver can override either scope for monorepos. It is used by
 :TfDocOpen, :TfDocCopyUrl, :TfDocDebug, :TfDocPeek, :TfDocList, and
