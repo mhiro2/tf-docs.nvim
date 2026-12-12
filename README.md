@@ -40,7 +40,7 @@ This is designed to eliminate repeated Google searches and reduce context switch
   - `action "<TYPE>" "<NAME>" { ... }`
   - `list "<TYPE>" "<NAME>" { ... }` in `.tfquery.hcl` files
   - `module "<NAME>" { source = "..." }` *(best-effort)*
-- 🧭 Resolve provider source (`namespace/name`) from the buffer's module directory
+- 🧭 Resolve provider source (`namespace/name`) from the buffer's module directory, including OpenTofu `.tofu` files
 - 🔒 Resolve provider version from the detected workspace root
 - 🔗 Best-effort deep linking to the argument/block under cursor (`#anchor`, allowlist-based)
 - 🌐 Open URLs via `vim.ui.open()` (cross-platform)
@@ -114,6 +114,14 @@ vim.api.nvim_create_autocmd("LspAttach", {
 ```
 
 If you want the optional Treesitter-based context detection, make sure a `terraform` or `hcl` parser is available on your `runtimepath`. With Neovim 0.12 this can be provided by any parser manager or by manually placing `parser/terraform.*` or `parser/hcl.*` on the `runtimepath`.
+
+OpenTofu's `.tofu` files are read for provider resolution, but Neovim does not
+detect their filetype yet. Map them to `terraform` so the keymaps above,
+Treesitter, and your LSP setup apply to them too:
+
+```lua
+vim.filetype.add({ extension = { tofu = "terraform" } })
+```
 
 Now place the cursor inside a Terraform block and press `gK` (or `K` if you opted into the routing mapping above).
 
@@ -201,7 +209,7 @@ Default configuration is intentionally conservative. You can override via:
 require("tf-docs").setup({
   -- Workspace-root markers. The nearest marker directory wins; this order only
   -- breaks ties between markers in the same directory.
-  root_markers = { ".terraform.lock.hcl", "terraform.tf", "main.tf", ".git" },
+  root_markers = { ".terraform.lock.hcl", "terraform.tf", "main.tf", "terraform.tofu", "main.tofu", ".git" },
 
   -- Optional monorepo scope hook used by commands and Lua actions.
   scope_resolver = nil,
@@ -268,8 +276,9 @@ require("tf-docs").setup({
 tf-docs treats Terraform's two filesystem scopes separately:
 
 * The **module directory** is the directory containing the current buffer.
-  All Terraform configuration files directly in that directory (`*.tf` and
-  `*.tf.json`) are scanned for `required_providers`. Modified in-memory files,
+  All configuration files directly in that directory (`*.tf`, `*.tf.json`,
+  and OpenTofu's `*.tofu` and `*.tofu.json`) are scanned for
+  `required_providers`. Modified in-memory files,
   including new buffers that do not exist on disk yet, take precedence over
   disk.
 * The **workspace root** is found by walking upward from the module directory.
@@ -277,11 +286,13 @@ tf-docs treats Terraform's two filesystem scopes separately:
   only breaks ties in the same directory. Its `.terraform.lock.hcl` supplies
   provider versions.
 
-For file discovery and ordering, tf-docs follows Terraform's loading rules:
-basenames starting with `.`, ending with `~`, or wrapped in `#` are ignored;
-normal files are processed first; and `override.tf`, `override.tf.json`,
-`*_override.tf`, and `*_override.tf.json` are applied
-afterward in filename order. A provider declaration without an explicit
+For file discovery and ordering, tf-docs follows Terraform's and OpenTofu's
+loading rules: basenames starting with `.`, ending with `~`, or wrapped in `#`
+are ignored; a `.tofu` file hides the `.tf` file with the same name (and
+`.tofu.json` hides `.tf.json`), as in OpenTofu, so a module that ships `.tofu`
+files resolves the way OpenTofu reads it; normal files are processed
+first; and override files (`override.tf` or `*_override.tf`, with any of the
+four extensions) are applied afterward in filename order. A provider declaration without an explicit
 `source` clears an earlier source and uses the implied `hashicorp/<local-name>`
 address.
 
@@ -554,8 +565,8 @@ Anchor behavior is not guaranteed across all providers and is intentionally limi
 * Check `:TfDocDebug` output
 * Ensure:
 
-  * `terraform { required_providers { ... } }` exists in a `.tf` or `.tf.json`
-    file directly in the module directory
+  * `terraform { required_providers { ... } }` exists in a `.tf`, `.tf.json`,
+    `.tofu`, or `.tofu.json` file directly in the module directory
   * `.terraform.lock.hcl` exists in the detected workspace root
 * For monorepos, inspect both `module directory` and `workspace root` in
   `:TfDocDebug`. The nearest marker directory wins; use `scope_resolver` for
@@ -569,13 +580,9 @@ and Treesitter context. Required-provider and lockfile entries carry filesystem
 signatures, so creation, replacement, and updates made by `terraform init`, Git,
 another editor, or a terminal are detected on the next resolution. Negative
 entries for missing files refresh when those files appear. Modified in-memory
-`.tf` and `.tf.json` module files take precedence over disk, including new
-buffers that have not been saved yet.
-
-The cache is also proactively cleared when you write:
-
-* `.terraform.lock.hcl`
-* any `.tf` or `.tf.json` file
+module files take precedence over disk, including new buffers that have not
+been saved yet. Registry responses describe published provider versions, so
+saving files does not clear them; they live for the session.
 
 You can clear every cache manually with `:TfDocClearCache` when troubleshooting.
 

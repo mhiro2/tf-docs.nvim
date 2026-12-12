@@ -418,6 +418,37 @@ T["required_providers.resolve applies mixed override files in Terraform order"] 
   vim.fn.delete(module_dir, "rf")
 end
 
+T["required_providers.resolve reads OpenTofu files and lets .tofu shadow .tf"] = function()
+  H.reset_state()
+  local required_providers = require("tf-docs.required_providers")
+
+  local module_dir = vim.fn.tempname()
+  vim.fn.mkdir(module_dir, "p")
+  local function write(name, line)
+    vim.fn.writefile({ line }, vim.fs.joinpath(module_dir, name))
+  end
+  -- main.tofu replaces main.tf, so main.tf's providers are never read.
+  write("main.tf", 'terraform { required_providers { aws = { source = "tf/aws" } tf_only = {} } }')
+  write("main.tofu", 'terraform { required_providers { aws = { source = "tofu/aws" } } }')
+  write("extra.tofu", 'terraform { required_providers { google = { source = "tofu/google" } } }')
+  write("deps.tf.json", '{"terraform":{"required_providers":{"random":{"source":"tf/random"}}}}')
+  write("deps.tofu.json", '{"terraform":{"required_providers":{"random":{"source":"tofu/random"}}}}')
+  -- Override files apply after every normal file, whatever their extension.
+  write("a_override.tofu", 'terraform { required_providers { google = { source = "override/google" } } }')
+  write("b_override.tf", 'terraform { required_providers { local = { source = "override/local" } } }')
+  write("b_override.tofu", 'terraform { required_providers { local = { source = "tofu-override/local" } } }')
+
+  local got = required_providers.resolve(module_dir)
+  expect.equality(got, {
+    aws = "tofu/aws",
+    google = "override/google",
+    random = "tofu/random",
+    ["local"] = "tofu-override/local",
+  })
+
+  vim.fn.delete(module_dir, "rf")
+end
+
 T["lockfile.resolve normalizes registry.terraform.io/ prefix"] = function()
   H.reset_state()
   local lockfile = require("tf-docs.lockfile")

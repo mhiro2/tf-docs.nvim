@@ -74,6 +74,13 @@ Basic setup with lazy.nvim:
 If you want optional Treesitter-based context detection, ensure a `terraform`
 or `hcl` parser is available on your `runtimepath`.
 
+OpenTofu's .tofu files are read for provider resolution, but Neovim does not
+detect their filetype yet. Map them to `terraform` so the keymaps above,
+Treesitter, and your LSP setup apply to them too:
+>lua
+  vim.filetype.add({ extension = { tofu = "terraform" } })
+<
+
 ==============================================================================
 4. LSP INTEGRATION                                      *tf-docs.nvim-lsp*
 
@@ -220,6 +227,8 @@ Default config:
       ".terraform.lock.hcl",
       "terraform.tf",
       "main.tf",
+      "terraform.tofu",
+      "main.tofu",
       ".git",
     },
 
@@ -373,16 +382,20 @@ log_level                                             *tf-docs.nvim-log_level*
 
 tf-docs keeps Terraform's filesystem scopes separate:
 - module_dir is the directory containing the current buffer. Provider sources
-  come from every .tf and .tf.json file directly in this directory. Modified
+  come from every .tf, .tf.json, .tofu, and .tofu.json file directly in this
+  directory. Modified
   buffers, including new files not yet present on disk, take precedence.
 - workspace_root is the nearest ancestor directory containing any configured
   root marker. Marker order only breaks ties in one directory. Provider
   versions come from this directory's .terraform.lock.hcl.
 
-For file discovery and ordering, tf-docs follows Terraform's loading rules.
-Basenames starting with `.`, ending with `~`, or wrapped in `#` are ignored.
-Normal files are processed first; override.tf, override.tf.json,
-*_override.tf, and *_override.tf.json are then applied in filename order. A
+For file discovery and ordering, tf-docs follows Terraform's and OpenTofu's
+loading rules. Basenames starting with `.`, ending with `~`, or wrapped in `#`
+are ignored. As in OpenTofu, a .tofu file hides the .tf file with the same
+name, and .tofu.json hides .tf.json, so a module that ships .tofu files
+resolves the way OpenTofu reads it. Normal files are processed first;
+override files (override.tf or *_override.tf, with any of the four
+extensions) are then applied in filename order. A
 provider declaration without an explicit source clears an earlier source and
 uses the implied hashicorp/<local-name> address.
 
@@ -542,8 +555,8 @@ limited by allowlist.
 
 "Wrong provider namespace or version"
   - Check the module directory and workspace root in :TfDocDebug
-  - Ensure terraform { required_providers { ... } } exists in a .tf or
-    .tf.json file directly in the module directory
+  - Ensure terraform { required_providers { ... } } exists in a .tf,
+    .tf.json, .tofu, or .tofu.json file directly in the module directory
   - Ensure .terraform.lock.hcl exists in the detected workspace root
   - For monorepos: the nearest marker directory wins. Configure
     scope_resolver for commands, or pass module_dir and workspace_root to any
@@ -553,11 +566,9 @@ limited by allowlist.
   Parsed required_providers and lockfile cache entries carry filesystem
   signatures. External creation, replacement, and updates are detected on the
   next resolution, including creation after a cached missing-file result.
-  Modified .tf and .tf.json module buffers take precedence over disk,
-  including new unsaved files. Caches are also proactively cleared when you
-  write:
-    - .terraform.lock.hcl
-    - any .tf or .tf.json file
+  Modified module buffers take precedence over disk, including new unsaved
+  files. Registry responses describe published provider versions, so saving
+  files does not clear them; they live for the session.
   Clear every internal cache while troubleshooting with: :TfDocClearCache
 
 "Open URL failures"

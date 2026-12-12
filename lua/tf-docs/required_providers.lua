@@ -1,5 +1,6 @@
 local cache = require("tf-docs.cache")
 local hcl = require("tf-docs.hcl")
+local module_files = require("tf-docs.module_files")
 local provider_address = require("tf-docs.provider_address")
 local utils = require("tf-docs.utils")
 
@@ -144,110 +145,6 @@ function M.parse_json(text)
   return result, declared
 end
 
----@class TfDocsSourceSnapshot
----@field path string
----@field name string
----@field format "hcl"|"json"
----@field override boolean
----@field signature string
-
----@param name string
----@return "hcl"|"json"|nil
-local function terraform_format(name)
-  if name:match("%.tf%.json$") then
-    return "json"
-  end
-  if name:match("%.tf$") then
-    return "hcl"
-  end
-  return nil
-end
-
----@param name string
----@return boolean
-local function is_ignored_file(name)
-  return name:sub(1, 1) == "." or name:sub(-1) == "~" or (name:sub(1, 1) == "#" and name:sub(-1) == "#")
-end
-
----@param name string
----@return boolean
-local function is_override(name)
-  return name == "override.tf"
-    or name == "override.tf.json"
-    or name:match("_override%.tf$") ~= nil
-    or name:match("_override%.tf%.json$") ~= nil
-end
-
----@param module_dir string
----@return TfDocsSourceSnapshot[]
-local function source_snapshots(module_dir)
-  local by_path = {}
-
-  ---@param path string
-  ---@param name string
-  local function add(path, name)
-    if is_ignored_file(name) then
-      return
-    end
-    local format = terraform_format(name)
-    if not format then
-      return
-    end
-    path = vim.fs.normalize(path)
-    by_path[path] = {
-      path = path,
-      name = name,
-      format = format,
-      override = is_override(name),
-      signature = utils.file_signature(path),
-    }
-  end
-
-  local handle = vim.uv.fs_scandir(module_dir)
-  if handle then
-    while true do
-      local name, entry_type = vim.uv.fs_scandir_next(handle)
-      if not name then
-        break
-      end
-      if entry_type == "file" or entry_type == "link" then
-        add(vim.fs.joinpath(module_dir, name), name)
-      end
-    end
-  end
-
-  for _, path in ipairs(utils.modified_buffer_paths(module_dir)) do
-    add(path, vim.fs.basename(path))
-  end
-
-  local snapshots = {}
-  for _, snapshot in pairs(by_path) do
-    snapshots[#snapshots + 1] = snapshot
-  end
-  table.sort(snapshots, function(a, b)
-    if a.override ~= b.override then
-      return not a.override
-    end
-    if a.name ~= b.name then
-      return a.name < b.name
-    end
-    return a.path < b.path
-  end)
-  return snapshots
-end
-
----@param snapshots TfDocsSourceSnapshot[]
----@return string
-local function snapshots_signature(snapshots)
-  local parts = {}
-  for _, snapshot in ipairs(snapshots) do
-    parts[#parts + 1] = snapshot.path
-    parts[#parts + 1] = snapshot.format
-    parts[#parts + 1] = snapshot.signature
-  end
-  return table.concat(parts, "\0")
-end
-
 ---@param module_dir string|nil
 ---@return table<string, string>
 function M.resolve(module_dir)
@@ -256,20 +153,20 @@ function M.resolve(module_dir)
   end
   module_dir = utils.canonical_path(module_dir)
 
-  local snapshots = source_snapshots(module_dir)
+  local files = module_files.list(module_dir)
 
-  local cached = cache.get_required(module_dir, snapshots_signature(snapshots))
+  local cached = cache.get_required(module_dir, module_files.signature(files))
   if cached then
     return cached
   end
 
   local merged = {}
-  for _, snapshot in ipairs(snapshots) do
-    local content, signature = utils.read_source(snapshot.path)
-    snapshot.signature = signature
+  for _, file in ipairs(files) do
+    local content, signature = utils.read_source(file.path)
+    file.signature = signature
     if content then
       local parsed, declared
-      if snapshot.format == "json" then
+      if file.format == "json" then
         parsed, declared = M.parse_json(content)
       else
         parsed, declared = M.parse_text(content)
@@ -285,7 +182,7 @@ function M.resolve(module_dir)
     end
   end
 
-  cache.set_required(module_dir, merged, snapshots_signature(snapshots))
+  cache.set_required(module_dir, merged, module_files.signature(files))
   return merged
 end
 
