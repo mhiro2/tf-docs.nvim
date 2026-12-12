@@ -1269,6 +1269,76 @@ T["ts.list_blocks returns all supported blocks"] = function()
   expect.equality(resources[6].line, 15)
 end
 
+T["ts.get_context opens provider docs from provider blocks and required_providers"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    "terraform {", -- 1
+    '  required_version = ">= 1.5"', -- 2
+    "  required_providers {", -- 3
+    "    aws = {", -- 4
+    '      source = "hashicorp/aws"', -- 5
+    "    }", -- 6
+    '    google = { source = "hashicorp/google" }', -- 7
+    "  }", -- 8
+    "}", -- 9
+    'provider "aws" {', -- 10
+    '  alias  = "east"', -- 11
+    '  region = "us-east-1"', -- 12
+    "}", -- 13
+  }
+  local cases = {
+    { 1, nil },
+    { 2, nil },
+    { 3, nil },
+    { 4, "aws" },
+    { 5, "aws" },
+    { 6, "aws" },
+    { 7, "google" },
+    { 8, nil },
+    { 10, "aws" },
+    { 12, "aws" },
+  }
+
+  local function hints()
+    return H.with_scratch_buf({ lines = lines }, function(bufnr)
+      local got = {}
+      for _, case in ipairs(cases) do
+        local row = case[1]
+        local ctx = ts.get_context(bufnr, { row, #lines[row]:match("^%s*") })
+        got[#got + 1] = { row, ctx and ctx.kind, ctx and ctx.provider_hint }
+      end
+      return got
+    end)
+  end
+
+  local expected = {}
+  for _, case in ipairs(cases) do
+    expected[#expected + 1] = { case[1], case[2] and "provider", case[2] }
+  end
+
+  expect.equality(H.with_no_treesitter(hints), expected)
+  if pcall(vim.treesitter.language.add, "terraform") then
+    ts.clear_context_cache()
+    vim.bo.filetype = "terraform"
+    expect.equality(hints(), expected)
+  end
+end
+
+T["ts.list_blocks lists provider blocks but not terraform blocks"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    'terraform { required_providers { aws = { source = "hashicorp/aws" } } }',
+    'provider "aws" {}',
+  }
+  local blocks = H.with_scratch_buf({ lines = lines }, function(bufnr)
+    return ts.list_blocks(bufnr)
+  end)
+
+  expect.equality(blocks, { { kind = "provider", type = nil, name = "aws", line = 2, col = 0 } })
+end
+
 T["ts.list_blocks returns empty table when no blocks found"] = function()
   H.reset_state()
   local ts = require("tf-docs.ts")

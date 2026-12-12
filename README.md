@@ -40,6 +40,8 @@ This is designed to eliminate repeated Google searches and reduce context switch
   - `action "<TYPE>" "<NAME>" { ... }`
   - `list "<TYPE>" "<NAME>" { ... }` in `.tfquery.hcl` files
   - `module "<NAME>" { source = "..." }` *(best-effort)*
+  - `provider "<NAME>" { ... }` and each `required_providers` entry (the
+    provider's docs index)
 - 🧭 Resolve provider source (`namespace/name`) from the buffer's module directory, including OpenTofu `.tofu` files
 - 🔒 Resolve provider version from the detected workspace root
 - 🔗 Best-effort deep linking to the argument/block under cursor (`#anchor`, allowlist-based)
@@ -550,6 +552,26 @@ resource "mycloud_instance" "x" {}
 Opens:
 
 * `https://registry.terraform.io/providers/mycorp/mycloud/<version>/docs/resources/instance`
+
+### Provider configuration
+
+```hcl
+terraform {
+  required_providers {
+    mycloud = {            # <- cursor anywhere in this entry
+      source = "mycorp/mycloud"
+    }
+  }
+}
+
+provider "mycloud" {       # <- or anywhere in this block
+  region = "us-east-1"
+}
+```
+
+Opens the provider's docs index, with the version from the lock file:
+
+* `https://registry.terraform.io/providers/mycorp/mycloud/<version>/docs`
 
 ### Anchors (best-effort)
 

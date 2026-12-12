@@ -29,6 +29,8 @@ switching while authoring Terraform.
 
 Features:
 - Open docs for resource/data/ephemeral/action/list/module blocks under cursor
+- Open a provider's docs index from its provider block or required_providers
+  entry
 - Resolve provider source (namespace/name) from required_providers
 - Resolve provider version from .terraform.lock.hcl
 - Best-effort deep linking to the argument/block under cursor (#anchor)
@@ -126,7 +128,7 @@ To route tf-docs -> LSP hover when docs aren't available:
         Print a resolution trace showing:
           - module directory
           - workspace root
-          - kind (resource/data/ephemeral/action/list/module)
+          - kind (resource/data/ephemeral/action/list/module/provider)
           - type name
           - module source, and the variable or local it came from
           - provider source (namespace/name)
@@ -544,6 +546,24 @@ Custom provider source example:
 Opens:
   https://registry.terraform.io/providers/mycorp/mycloud/<version>/docs/
   resources/instance
+
+Provider configuration example:
+>terraform
+  terraform {
+    required_providers {
+      mycloud = {            # <- cursor anywhere in this entry
+        source = "mycorp/mycloud"
+      }
+    }
+  }
+
+  provider "mycloud" {       # <- or anywhere in this block
+    region = "us-east-1"
+  }
+<
+
+Opens the provider's docs index, with the version from the lock file:
+  https://registry.terraform.io/providers/mycorp/mycloud/<version>/docs
 
 Anchors (best-effort):
 If your cursor is on `boot_disk` inside `google_compute_instance`, tf-docs may
