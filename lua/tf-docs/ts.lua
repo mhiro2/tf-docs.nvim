@@ -259,6 +259,18 @@ local function anchor_from_path(path)
   return anchor
 end
 
+---Context for the entry of `terraform { required_providers { ... } }` that
+---encloses the cursor, given the path inside the `terraform` block.
+---@param path TfDocsAnchorStep[]
+---@return TfDocsContext|nil
+local function required_provider_context(path)
+  local block, entry = path[1], path[2]
+  if block and block.kind == "block" and block.name == "required_providers" and entry and entry.kind == "attribute" then
+    return { kind = "provider", type = nil, provider_hint = entry.name }
+  end
+  return nil
+end
+
 ---@param bufnr number
 ---@param node userdata|table
 ---@return TfDocsContext|nil
@@ -280,13 +292,20 @@ local function context_from_ast(bufnr, node)
       local block = ast_block(bufnr, current)
       local top_level = is_top_level_block(current)
 
-      if block and top_level and kinds.is_supported(block.block_type) then
-        local anchor = anchor_from_path(vim.fn.reverse(steps))
+      local required_labels = block and top_level and kinds.label_count(block.block_type)
+      if block and required_labels then
+        local path = vim.fn.reverse(steps)
         local kind = block.block_type
-        local required_labels = kind == "module" and 1 or 2
         if #block.labels < required_labels then
           return nil
         end
+        if kind == "terraform" then
+          return required_provider_context(path)
+        end
+        if kind == "provider" then
+          return { kind = "provider", type = nil, provider_hint = block.labels[1] }
+        end
+        local anchor = anchor_from_path(path)
 
         local attributes = ast_attributes(bufnr, block.body)
         if kind == "module" then
@@ -531,7 +550,14 @@ local function get_context_fallback(bufnr, cursor)
 
   for _, block in ipairs(structure.blocks) do
     if block_contains_position(block, row, col) then
-      local anchor = anchor_from_path(path_from_structure(structure, block, row, col))
+      local path = path_from_structure(structure, block, row, col)
+      if block.kind == "terraform" then
+        return required_provider_context(path)
+      end
+      if block.kind == "provider" then
+        return { kind = "provider", type = nil, provider_hint = block.name }
+      end
+      local anchor = anchor_from_path(path)
       if block.kind == "module" then
         return {
           kind = "module",
@@ -639,13 +665,16 @@ function M.list_blocks(bufnr)
   local structure = hcl.scan_structure(lines)
 
   for _, block in ipairs(structure.blocks) do
-    results[#results + 1] = {
-      kind = block.kind,
-      type = block.type,
-      name = block.name,
-      line = block.line,
-      col = block.start_col,
-    }
+    -- A terraform block has docs only for its required_providers entries.
+    if block.kind ~= "terraform" then
+      results[#results + 1] = {
+        kind = block.kind,
+        type = block.type,
+        name = block.name,
+        line = block.line,
+        col = block.start_col,
+      }
+    end
   end
 
   return results

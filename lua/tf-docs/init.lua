@@ -204,8 +204,8 @@ end
 ---Build picker-friendly labels for the blocks returned by `ts.list_blocks`.
 ---
 ---Labels use aligned columns so they read well in fuzzy pickers and the
----built-in list alike: `<kind>  <type>.<name>  (line N)`. Modules have no type,
----so their address is just the name.
+---built-in list alike: `<kind>  <type>.<name>  (line N)`. Modules and providers
+---have no type, so their address is just the name.
 ---@param blocks TfDocsBlock[]
 ---@return { label: string, block: TfDocsBlock }[]
 function M._format_list_items(blocks)
@@ -213,7 +213,8 @@ function M._format_list_items(blocks)
   local kind_width, address_width = 0, 0
   for i, block in ipairs(blocks) do
     local address
-    if block.kind == "module" then
+    if not block.type then
+      -- module and provider blocks are addressed by their only label.
       address = block.name
     elseif block.name and block.name ~= "" then
       address = string.format("%s.%s", block.type, block.name)

@@ -138,42 +138,28 @@ local function structural_header_at(tokens, index)
     return nil
   end
 
-  local first_label = tokens[index + 1]
-  if not first_label or first_label.kind ~= "string" or not first_label.static then
+  local label_count = kinds.label_count(keyword.value)
+  if not label_count then
     return nil
   end
-
-  if keyword.value == "module" then
-    local open = tokens[index + 2]
-    if open and open.kind == "symbol" and open.value == "{" then
-      return { kind = "module", type = nil, name = first_label.value or "", open_token = index + 2 }
+  local labels = {}
+  for offset = 1, label_count do
+    local label = tokens[index + offset]
+    if not label or label.kind ~= "string" or not label.static then
+      return nil
     end
+    labels[offset] = label.value or ""
+  end
+  local open = tokens[index + label_count + 1]
+  if not open or open.kind ~= "symbol" or open.value ~= "{" then
     return nil
   end
 
-  if not kinds.is_provider_backed(keyword.value) then
-    return nil
+  if label_count == 2 then
+    return { kind = keyword.value, type = labels[1], name = labels[2], open_token = index + 3 }
   end
-
-  local second_label = tokens[index + 2]
-  local open = tokens[index + 3]
-  if
-    second_label
-    and second_label.kind == "string"
-    and second_label.static
-    and open
-    and open.kind == "symbol"
-    and open.value == "{"
-  then
-    return {
-      kind = keyword.value,
-      type = first_label.value,
-      name = second_label.value or "",
-      open_token = index + 3,
-    }
-  end
-
-  return nil
+  -- module "<name>", provider "<local name>", and the unlabeled terraform.
+  return { kind = keyword.value, type = nil, name = labels[1] or "", open_token = index + label_count + 1 }
 end
 
 ---@param token TfDocsHclStructuralToken|nil
@@ -400,7 +386,7 @@ local function populate_structural_attributes(block, tokens, lines)
           block.module_source_reason = "module-source-expression"
         end
       end
-    elseif block.kind ~= "module" and attribute.name == "provider" and block.provider_hint == nil then
+    elseif kinds.is_provider_backed(block.kind) and attribute.name == "provider" and block.provider_hint == nil then
       block.provider_hint = provider_reference_at(tokens, attribute.first, block.close_token)
     end
   end

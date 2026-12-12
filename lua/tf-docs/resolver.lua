@@ -178,7 +178,12 @@ function M.resolve(bufnr, opts)
 
   local type_prefix = context.type and context.type:match("^([^_]+)_") or provider
 
-  local base_url = context.type and url.provider_doc_url(context.kind, source, version, context.type, type_prefix)
+  local base_url
+  if context.kind == "provider" then
+    base_url = url.provider_base(source, version)
+  elseif context.type then
+    base_url = url.provider_doc_url(context.kind, source, version, context.type, type_prefix)
+  end
 
   if not base_url then
     trace.reason = "url-unresolved"

@@ -318,6 +318,36 @@ T["resolver falls back to the lock file for a source expression without a static
   vim.fn.delete(workspace_root, "rf")
 end
 
+T["resolver opens the provider docs index for provider blocks"] = function()
+  H.reset_state()
+  local resolver = require("tf-docs.resolver")
+
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  vim.fn.writefile({
+    'terraform { required_providers { cloud = { source = "Acme/Cloud" } } }',
+  }, vim.fs.joinpath(workspace_root, "main.tf"))
+  vim.fn.writefile({
+    'provider "registry.terraform.io/acme/cloud" {',
+    '  version = "2.0.0"',
+    "}",
+  }, vim.fs.joinpath(workspace_root, ".terraform.lock.hcl"))
+
+  local resolved_url, trace = resolver.resolve(0, {
+    context = { kind = "provider", provider_hint = "cloud" },
+    module_dir = workspace_root,
+    workspace_root = workspace_root,
+  })
+
+  expect.equality(resolved_url, "https://registry.terraform.io/providers/acme/cloud/2.0.0/docs")
+  expect.equality(trace.provider, "cloud")
+  expect.equality(trace.provider_source, "acme/cloud")
+  expect.equality(trace.provider_version, "2.0.0")
+  expect.equality(trace.version_fallback, nil)
+
+  vim.fn.delete(workspace_root, "rf")
+end
+
 T["resolver uses versions from an OpenTofu dependency lock file"] = function()
   H.reset_state()
   local resolver = require("tf-docs.resolver")
