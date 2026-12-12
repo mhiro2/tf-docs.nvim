@@ -31,7 +31,7 @@ end
 local unresolved_reason_messages = {
   ["no-context"] = "No supported Terraform block under cursor",
   ["module-disabled"] = "Module docs are disabled by configuration (enable_module_docs=false)",
-  ["module-source-expression"] = "Module source is not a static quoted literal",
+  ["module-source-expression"] = "Module source is neither a quoted string nor a variable or local with a static string value",
   ["module-source-missing"] = "Module block has no source attribute",
   ["module-source-unresolved"] = "Unable to resolve module source URL under cursor",
   ["provider-unresolved"] = "Unable to infer provider from block type under cursor",
