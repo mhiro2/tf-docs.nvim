@@ -165,6 +165,79 @@ provider "registry.terraform.io/hashicorp/google" {
   expect.equality(meta["hashicorp/google"].version_multiple, true)
 end
 
+T["provider_address normalizes public registry hosts and keeps private ones"] = function()
+  H.reset_state()
+  local provider_address = require("tf-docs.provider_address")
+
+  local cases = {
+    { "hashicorp/aws", "hashicorp/aws" },
+    { "registry.terraform.io/hashicorp/aws", "hashicorp/aws" },
+    { "registry.opentofu.org/hashicorp/aws", "hashicorp/aws" },
+    { "Registry.Terraform.io/HashiCorp/AWS", "hashicorp/aws" },
+    { " aws ", "hashicorp/aws" },
+    { "app.terraform.io/acme/custom", "app.terraform.io/acme/custom" },
+    { "a/b/c/d", nil },
+    { "hashicorp//aws", nil },
+    { "", nil },
+  }
+  for _, case in ipairs(cases) do
+    expect.equality(provider_address.normalize(case[1]), case[2])
+  end
+
+  expect.equality(provider_address.is_public("hashicorp/aws"), true)
+  expect.equality(provider_address.is_public("app.terraform.io/acme/custom"), false)
+  expect.equality(provider_address.is_public(nil), false)
+end
+
+T["lockfile normalizes OpenTofu and mixed-case provider addresses"] = function()
+  H.reset_state()
+  local parser = require("tf-docs.lockfile")
+  local text = [[
+provider "registry.opentofu.org/hashicorp/aws" {
+  version = "5.80.0"
+}
+
+provider "Registry.Terraform.io/HashiCorp/Google" {
+  version = "6.1.0"
+}
+
+provider "app.terraform.io/acme/custom" {
+  version = "1.2.3"
+}
+]]
+  local versions = parser.parse_text(text)
+  expect.equality(versions["hashicorp/aws"], "5.80.0")
+  expect.equality(versions["hashicorp/google"], "6.1.0")
+  expect.equality(versions["app.terraform.io/acme/custom"], "1.2.3")
+end
+
+T["lockfile.find_source_by_name sees version-less entries and prefers the default namespace"] = function()
+  H.reset_state()
+  local lockfile = require("tf-docs.lockfile")
+  local versions, meta = lockfile.parse_text([[
+provider "registry.terraform.io/acme/aws" {
+  version = "1.0.0"
+}
+
+provider "registry.terraform.io/hashicorp/aws" {
+}
+
+provider "registry.terraform.io/zeta/google" {
+  version = "1.0.0"
+}
+
+provider "registry.terraform.io/beta/google" {
+  version = "1.0.0"
+}
+]])
+
+  local lock = { versions = versions, meta = meta, state = "found" }
+  expect.equality(lockfile.find_source_by_name(lock, "aws", "hashicorp"), "hashicorp/aws")
+  expect.equality(lockfile.find_source_by_name(lock, "google", "hashicorp"), "beta/google")
+  expect.equality(lockfile.find_source_by_name(lock, "azurerm", "hashicorp"), nil)
+  expect.equality(lockfile.find_source_by_name(lock, "AWS", "HashiCorp"), "hashicorp/aws")
+end
+
 T["url builder creates resource and data URLs"] = function()
   H.reset_state()
   local url = require("tf-docs.url")
@@ -349,8 +422,9 @@ T["lockfile.resolve normalizes registry.terraform.io/ prefix"] = function()
   H.reset_state()
   local lockfile = require("tf-docs.lockfile")
 
-  local versions = lockfile.resolve(H.fixture_path("integration_project"))
-  expect.equality(versions["hashicorp/google-beta"], "4.80.0")
+  local lock = lockfile.resolve(H.fixture_path("integration_project"))
+  expect.equality(lock.state, "found")
+  expect.equality(lock.versions["hashicorp/google-beta"], "4.80.0")
 end
 
 T["required_providers cache observes external creation and updates"] = function()
@@ -395,21 +469,21 @@ T["lockfile cache observes external creation and updates"] = function()
   vim.fn.mkdir(workspace_root, "p")
   local path = vim.fs.joinpath(workspace_root, ".terraform.lock.hcl")
 
-  expect.equality(next(lockfile.resolve(workspace_root)), nil)
+  expect.equality(lockfile.resolve(workspace_root).state, "missing")
 
   vim.fn.writefile({
     'provider "registry.terraform.io/hashicorp/aws" {',
     '  version = "1.0.0"',
     "}",
   }, path)
-  expect.equality(lockfile.resolve(workspace_root)["hashicorp/aws"], "1.0.0")
+  expect.equality(lockfile.resolve(workspace_root).versions["hashicorp/aws"], "1.0.0")
 
   vim.fn.writefile({
     'provider "registry.terraform.io/hashicorp/aws" {',
     '  version = "12.0.0"',
     "}",
   }, path)
-  expect.equality(lockfile.resolve(workspace_root)["hashicorp/aws"], "12.0.0")
+  expect.equality(lockfile.resolve(workspace_root).versions["hashicorp/aws"], "12.0.0")
 
   vim.fn.delete(workspace_root, "rf")
 end

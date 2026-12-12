@@ -3,7 +3,6 @@ local M = {}
 ---@class TfDocsCacheEntry
 ---@field value any
 ---@field signature string
----@field meta any|nil
 
 ---@type table<string, TfDocsCacheEntry>
 local required_cache = {}
@@ -11,7 +10,9 @@ local required_cache = {}
 local lockfile_cache = {}
 -- Registry v2 lookups (session-lived, no TTL). Provider version metadata and
 -- resolved doc slugs are stable for a given provider version, so they are kept
--- until an explicit clear (DirChanged / lockfile write / :TfDocClearCache).
+-- until an explicit :TfDocClearCache. Editing Terraform files never clears
+-- them: the required_providers and lockfile entries are validated by file
+-- signature instead.
 ---@type table<string, { versions: table<string, string>, latest: string|nil }>
 local provider_versions_cache = {}
 ---@type table<string, string>
@@ -37,21 +38,20 @@ end
 
 ---@param workspace_root string
 ---@param signature string
----@return table|nil, table|nil
+---@return TfDocsLockfile|nil
 function M.get_lockfile(workspace_root, signature)
   local entry = lockfile_cache[workspace_root]
   if entry and entry.signature == signature then
-    return entry.value, entry.meta
+    return entry.value
   end
-  return nil, nil
+  return nil
 end
 
 ---@param workspace_root string
----@param value table
+---@param value TfDocsLockfile
 ---@param signature string
----@param meta table
-function M.set_lockfile(workspace_root, value, signature, meta)
-  lockfile_cache[workspace_root] = { value = value, signature = signature, meta = meta }
+function M.set_lockfile(workspace_root, value, signature)
+  lockfile_cache[workspace_root] = { value = value, signature = signature }
 end
 
 ---Provider version metadata for a registry source ("namespace/name").
@@ -80,7 +80,17 @@ function M.set_slug(key, slug)
   slug_cache[key] = slug
 end
 
+-- Bumped by every clear() so asynchronous work started before a clear can tell
+-- that its result must not repopulate the fresh cache.
+local generation = 0
+
+---@return integer
+function M.generation()
+  return generation
+end
+
 function M.clear()
+  generation = generation + 1
   required_cache = {}
   lockfile_cache = {}
   provider_versions_cache = {}

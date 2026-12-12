@@ -1,22 +1,27 @@
 local cache = require("tf-docs.cache")
 local hcl = require("tf-docs.hcl")
+local provider_address = require("tf-docs.provider_address")
 local utils = require("tf-docs.utils")
 
 local M = {}
+
+---@alias TfDocsLockfileState
+---| "found" # the lock file was read
+---| "missing" # the workspace root has no lock file
+---| "unreadable" # a lock file exists but could not be read as a regular file
 
 ---@class TfDocsLockfileMeta
 ---@field version_missing boolean|nil
 ---@field version_multiple boolean|nil
 
----@type table<string, table<string, TfDocsLockfileMeta>>
-local meta_by_workspace = {}
-
+---@param source string
+---@return string
 local function normalize_source(source)
-  return source:gsub("^registry%.terraform%.io/", "")
+  return provider_address.normalize(source) or source
 end
 
 ---@param text string
----@return table<string, string>
+---@return table<string, string> versions, table<string, TfDocsLockfileMeta> meta
 function M.parse_text(text)
   local versions = {}
   local meta = {}
@@ -88,59 +93,72 @@ function M.parse_text(text)
   return versions, meta
 end
 
+---@class TfDocsLockfile
+---@field versions table<string, string>
+---@field meta table<string, TfDocsLockfileMeta>
+---@field state TfDocsLockfileState
+
+---@param state TfDocsLockfileState
+---@return TfDocsLockfile
+local function empty_lockfile(state)
+  return { versions = {}, meta = {}, state = state }
+end
+
 ---@param workspace_root string|nil
----@return table<string, string>
+---@return TfDocsLockfile
 function M.resolve(workspace_root)
   if not workspace_root then
-    return {}
+    return empty_lockfile("missing")
   end
 
   local path = vim.fs.joinpath(workspace_root, ".terraform.lock.hcl")
-  local signature = utils.file_signature(path)
-  local cached, cached_meta = cache.get_lockfile(workspace_root, signature)
+  local cached = cache.get_lockfile(workspace_root, utils.file_signature(path))
   if cached then
-    meta_by_workspace[workspace_root] = cached_meta or {}
     return cached
   end
 
-  local content, final_signature = utils.read_source(path)
-  if not content then
-    cache.set_lockfile(workspace_root, {}, final_signature, {})
-    meta_by_workspace[workspace_root] = {}
-    return {}
+  local content, signature = utils.read_source(path)
+  local lock
+  if content then
+    local versions, meta = M.parse_text(content)
+    lock = { versions = versions, meta = meta, state = "found" }
+  else
+    -- read_source reports "missing" only when nothing exists at the path.
+    lock = empty_lockfile(signature == "missing" and "missing" or "unreadable")
   end
-
-  local parsed, meta = M.parse_text(content)
-  meta = meta or {}
-  cache.set_lockfile(workspace_root, parsed, final_signature, meta)
-  meta_by_workspace[workspace_root] = meta
-  return parsed
+  cache.set_lockfile(workspace_root, lock, signature)
+  return lock
 end
 
----@param workspace_root string|nil
----@return table<string, TfDocsLockfileMeta>
-function M.get_meta(workspace_root)
-  if not workspace_root then
-    return {}
-  end
-  return meta_by_workspace[workspace_root] or {}
-end
-
-function M.clear_meta()
-  meta_by_workspace = {}
-end
-
----@param versions table<string, string>
+---Find a locked provider whose type matches `provider`. Providers locked
+---without a usable version still count, since their source address is known.
+---When several namespaces lock the same type, `preferred_namespace` wins and
+---the remaining ties are broken by address so the result is deterministic.
+---@param lock TfDocsLockfile
 ---@param provider string
+---@param preferred_namespace string
 ---@return string|nil
-function M.find_source_by_name(versions, provider)
-  for source, _ in pairs(versions) do
-    local name = source:match("/([^/]+)$")
-    if name == provider then
+function M.find_source_by_name(lock, provider, preferred_namespace)
+  provider = provider:lower()
+  local matches = {}
+  local seen = {}
+  for _, by_source in ipairs({ lock.versions, lock.meta }) do
+    for source, _ in pairs(by_source) do
+      if not seen[source] and source:match("/([^/]+)$") == provider then
+        seen[source] = true
+        matches[#matches + 1] = source
+      end
+    end
+  end
+  table.sort(matches)
+
+  local preferred = preferred_namespace:lower() .. "/" .. provider
+  for _, source in ipairs(matches) do
+    if source == preferred then
       return source
     end
   end
-  return nil
+  return matches[1]
 end
 
 return M

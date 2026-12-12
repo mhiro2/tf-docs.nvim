@@ -30,7 +30,7 @@ jobs:
         uses: JohnnyMorganz/stylua-action@v5.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          version: latest
+          version: "2.6.0"
           args: --check .
       - name: Install selene
         run: |
@@ -67,6 +67,8 @@ jobs:
     strategy:
       matrix:
         nvim_version:
+          # The minimum supported version, the latest release, and nightly.
+          - v0.12.0
           - stable
           - nightly
     steps:

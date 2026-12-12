@@ -35,6 +35,8 @@
 ---@field log_level? "debug"|"info"|"warn"|"error"
 ---@field ui_select_backend? "auto"|"builtin"|"vim"
 
+local provider_address = require("tf-docs.provider_address")
+
 local M = {}
 
 ---@type TfDocsConfig
@@ -109,13 +111,20 @@ local function validate(cfg)
     cfg.scope_resolver = nil
   end
 
-  cfg.anchor_providers_allowlist = sanitize_string_list(cfg.anchor_providers_allowlist)
+  -- Resolved provider sources are normalized (lowercase, no public registry
+  -- hostname), so the allowlist must be compared in the same form.
+  local allowlist = {}
+  for _, source in ipairs(sanitize_string_list(cfg.anchor_providers_allowlist)) do
+    allowlist[#allowlist + 1] = provider_address.normalize(source)
+  end
+  cfg.anchor_providers_allowlist = allowlist
   cfg.provider_overrides = sanitize_string_map(cfg.provider_overrides)
 
   if type(cfg.default_namespace) ~= "string" or cfg.default_namespace == "" then
     warn("tf-docs.nvim: default_namespace must be a non-empty string (fallback to default)")
     cfg.default_namespace = default_config.default_namespace
   end
+  cfg.default_namespace = cfg.default_namespace:lower()
 
   if type(cfg.default_version) ~= "string" or cfg.default_version == "" then
     warn("tf-docs.nvim: default_version must be a non-empty string (fallback to default)")

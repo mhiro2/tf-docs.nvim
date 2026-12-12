@@ -245,8 +245,8 @@ T["ts.get_context detects anchor from block {"] = function()
   local ts = require("tf-docs.ts")
   local lines = {
     'resource "aws_instance" "x" {',
-    "  lifecycle {",
-    "    create_before_destroy = true",
+    "  root_block_device {",
+    "    volume_size = 10",
     "  }",
     "}",
   }
@@ -256,7 +256,98 @@ T["ts.get_context detects anchor from block {"] = function()
 
   expect.equality(ctx.kind, "resource")
   expect.equality(ctx.type, "aws_instance")
-  expect.equality(ctx.anchor_candidate, "lifecycle")
+  expect.equality(ctx.anchor_candidate, "root_block_device")
+end
+
+T["ts.get_context skips meta-arguments and maps dynamic blocks to their label"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    'resource "aws_security_group" "x" {', -- 1
+    "  count      = 2", -- 2
+    "  for_each   = toset([])", -- 3
+    "  depends_on = [aws_vpc.main]", -- 4
+    "  provider   = aws.west", -- 5
+    '  name       = "web"', -- 6
+    "  tags = {", -- 7
+    '    Name = "web"', -- 8
+    "  }", -- 9
+    "  lifecycle {", -- 10
+    "    ignore_changes = [tags]", -- 11
+    "  }", -- 12
+    '  provisioner "local-exec" {', -- 13
+    '    command = "echo"', -- 14
+    "  }", -- 15
+    '  dynamic "ingress" {', -- 16
+    "    for_each = var.rules", -- 17
+    "    content {", -- 18
+    "      from_port = ingress.value", -- 19
+    "    }", -- 20
+    "  }", -- 21
+    '  timeouts { create = "5m" }', -- 22
+    "", -- 23
+    "  user_data = <<-EOT", -- 24
+    "    #!/bin/bash", -- 25
+    "  EOT", -- 26
+    "  ebs_block_device {", -- 27
+    "    volume_size = 8", -- 28
+    "  }", -- 29
+    "  security_groups = [", -- 30
+    '    "a",', -- 31
+    "  ]", -- 32
+    "", -- 33
+    "}", -- 34
+  }
+  local cases = {
+    { 2, nil },
+    { 3, nil },
+    { 4, nil },
+    { 5, nil },
+    { 6, "name" },
+    { 8, "tags" },
+    { 10, nil },
+    { 11, nil },
+    { 13, nil },
+    { 14, nil },
+    { 16, "ingress" },
+    { 17, "ingress" },
+    { 18, "ingress" },
+    { 19, "from_port" },
+    { 22, "timeouts" },
+    { 23, nil },
+    { 25, "user_data" },
+    { 26, "user_data" },
+    { 29, "ebs_block_device" },
+    { 31, "security_groups" },
+    { 32, "security_groups" },
+    { 33, nil },
+    { 21, "ingress" },
+  }
+
+  local function anchors()
+    return H.with_scratch_buf({ lines = lines }, function(bufnr)
+      local got = {}
+      for _, case in ipairs(cases) do
+        local row = case[1]
+        local col = #lines[row]:match("^%s*")
+        local ctx = ts.get_context(bufnr, { row, col })
+        got[#got + 1] = { row, ctx and ctx.anchor_candidate }
+      end
+      return got
+    end)
+  end
+
+  local expected = {}
+  for _, case in ipairs(cases) do
+    expected[#expected + 1] = { case[1], case[2] }
+  end
+
+  expect.equality(H.with_no_treesitter(anchors), expected)
+  if pcall(vim.treesitter.language.add, "terraform") then
+    ts.clear_context_cache()
+    vim.bo.filetype = "terraform"
+    expect.equality(anchors(), expected)
+  end
 end
 
 T["ts.get_context extracts provider_hint from provider = google.foo"] = function()
@@ -1197,6 +1288,54 @@ T["ts.list_blocks ignores false headers and accepts a comment-split header"] = f
   expect.equality(resources[2].type, "aws_instance")
   expect.equality(resources[2].name, "real")
   expect.equality(resources[2].line, 15)
+end
+
+T["ts.get_context reads the cursor of the target buffer, not the current window"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    'resource "aws_instance" "first" {}',
+    "",
+    'data "aws_ami" "second" {}',
+  }
+
+  local target = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_lines(target, 0, -1, false, lines)
+  local origin_win = vim.api.nvim_get_current_win()
+  vim.api.nvim_win_set_cursor(origin_win, { 1, 0 })
+
+  H.with_no_treesitter(function()
+    vim.cmd("split")
+    local target_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(target_win, target)
+    vim.api.nvim_win_set_cursor(target_win, { 3, 0 })
+    vim.api.nvim_set_current_win(origin_win)
+
+    -- Shown in another window: that window's cursor is used.
+    expect.equality(ts.get_context(target).kind, "data")
+
+    -- Shown only in another tab page: that window's cursor is still used.
+    vim.cmd("tab split")
+    local tab_win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_buf(tab_win, target)
+    vim.api.nvim_win_set_cursor(tab_win, { 1, 0 })
+    vim.api.nvim_win_close(target_win, true)
+    vim.cmd("tabprevious")
+    vim.api.nvim_set_current_win(origin_win)
+    ts.clear_context_cache()
+    expect.equality(vim.fn.bufwinid(target), -1)
+    expect.equality(ts.get_context(target).kind, "resource")
+    vim.api.nvim_win_set_cursor(tab_win, { 3, 0 })
+    target_win = tab_win
+
+    -- Hidden: the position where the cursor last left the buffer is used.
+    vim.api.nvim_win_close(target_win, true)
+    ts.clear_context_cache()
+    expect.equality(vim.fn.bufwinid(target), -1)
+    expect.equality(ts.get_context(target).kind, "data")
+  end)
+
+  vim.api.nvim_buf_delete(target, { force = true })
 end
 
 return T

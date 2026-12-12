@@ -102,15 +102,11 @@ end
 function M.reset_state()
   local cache = require("tf-docs.cache")
   local config = require("tf-docs.config")
-  local lockfile = require("tf-docs.lockfile")
   local ts = require("tf-docs.ts")
-  local ui_backend = require("tf-docs.ui_backend")
 
   cache.clear()
-  lockfile.clear_meta()
   config.setup(nil)
   ts.clear_context_cache()
-  ui_backend._clear_cache_for_test()
 end
 
 return M

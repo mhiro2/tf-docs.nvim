@@ -1,5 +1,6 @@
 local config = require("tf-docs.config")
 local lockfile = require("tf-docs.lockfile")
+local provider_address = require("tf-docs.provider_address")
 local required_providers = require("tf-docs.required_providers")
 local root = require("tf-docs.root")
 local ts = require("tf-docs.ts")
@@ -9,6 +10,13 @@ local M = {}
 
 ---@class TfDocsResolveOpts: TfDocsScopeOpts
 ---@field context? TfDocsContext
+
+---@alias TfDocsVersionFallback
+---| "lockfile-missing" # no .terraform.lock.hcl at the workspace root
+---| "lockfile-unreadable" # .terraform.lock.hcl exists but could not be read
+---| "lockfile-provider-missing" # the lock file does not list the provider
+---| "lockfile-version-missing" # the provider entry has no version
+---| "lockfile-version-multiple" # the provider entry has several versions; the first is used
 
 ---@class TfDocsTrace
 ---@field module_dir string|nil
@@ -20,6 +28,7 @@ local M = {}
 ---@field provider string|nil
 ---@field provider_source string|nil
 ---@field provider_version string|nil
+---@field version_fallback TfDocsVersionFallback|nil Why provider_version is not an exact lock file pin.
 ---@field anchor string|nil
 ---@field url string|nil
 ---@field reason string|nil
@@ -113,31 +122,42 @@ function M.resolve(bufnr, opts)
   trace.provider = provider
 
   local required = required_providers.resolve(module_dir)
-  local versions = lockfile.resolve(workspace_root)
-  local lock_meta = lockfile.get_meta(workspace_root)
+  local lock = lockfile.resolve(workspace_root)
 
   local source = required[provider]
   if not source then
-    source = lockfile.find_source_by_name(versions, provider)
+    source = lockfile.find_source_by_name(lock, provider, cfg.default_namespace)
   end
   if not source then
     source = cfg.default_namespace .. "/" .. provider
   end
   trace.provider_source = source
 
-  local version = versions[source] or cfg.default_version
+  -- Docs URLs only exist for public-registry providers. A private registry
+  -- host (HCP Terraform, Terraform Enterprise, ...) must not be turned into a
+  -- registry.terraform.io path that does not exist.
+  if not provider_address.is_public(source) then
+    trace.reason = "provider-source-unsupported"
+    return nil, trace
+  end
+
+  local version = lock.versions[source]
+  local meta = lock.meta[source]
+  if lock.state == "missing" then
+    trace.version_fallback = "lockfile-missing"
+  elseif lock.state == "unreadable" then
+    trace.version_fallback = "lockfile-unreadable"
+  elseif meta and meta.version_multiple then
+    trace.version_fallback = "lockfile-version-multiple"
+  elseif meta and meta.version_missing then
+    trace.version_fallback = "lockfile-version-missing"
+  elseif not version then
+    trace.version_fallback = "lockfile-provider-missing"
+  end
+  version = version or cfg.default_version
   trace.provider_version = version
 
   local type_prefix = context.type and context.type:match("^([^_]+)_") or provider
-
-  local meta = lock_meta[source]
-  if meta then
-    if meta.version_missing then
-      trace.reason = trace.reason or "lockfile-version-missing"
-    elseif meta.version_multiple then
-      trace.reason = trace.reason or "lockfile-version-multiple"
-    end
-  end
 
   local base_url = context.type and url.provider_doc_url(context.kind, source, version, context.type, type_prefix)
 

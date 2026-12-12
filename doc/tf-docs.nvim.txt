@@ -59,13 +59,15 @@ Basic setup with lazy.nvim:
     ft = { "terraform", "hcl" },
     config = function()
       require("tf-docs").setup()
-
-      -- Keymaps
-      vim.keymap.set("n", "gK", "<cmd>TfDocOpen<cr>",
-        { desc = "Terraform: open docs" })
-      vim.keymap.set("n", "gY", "<cmd>TfDocCopyUrl<cr>",
-        { desc = "Terraform: copy docs URL" })
     end,
+    -- Keys with `ft` are buffer-local: lazy.nvim maps them only in
+    -- Terraform/HCL buffers, and pressing one loads the plugin.
+    keys = {
+      { "gK", "<cmd>TfDocOpen<cr>", ft = { "terraform", "hcl" },
+        desc = "Terraform: open docs" },
+      { "gY", "<cmd>TfDocCopyUrl<cr>", ft = { "terraform", "hcl" },
+        desc = "Terraform: copy docs URL" },
+    },
   }
 <
 
@@ -96,9 +98,7 @@ To route tf-docs -> LSP hover when docs aren't available:
             tf.open(0)
             return
           end
-          if vim.lsp and vim.lsp.buf and vim.lsp.buf.hover then
-            vim.lsp.buf.hover()
-          end
+          vim.lsp.buf.hover()
         end, { buffer = buf, desc = "Terraform: docs or hover" })
       end)
     end,
@@ -123,12 +123,14 @@ To route tf-docs -> LSP hover when docs aren't available:
           - type name
           - module source
           - provider source (namespace/name)
-          - provider version
+          - provider version, with the fallback reason when it is not an
+            exact lock file pin
           - anchor (if applicable)
           - URL (resolved synchronously: reflects the registry-corrected slug
             only when already cached; see
             |tf-docs.nvim-enable_registry_lookup|, otherwise the heuristic URL)
           - reason (if resolution failed)
+          - error detail (if the resolver raised an internal error)
 
 :TfDocPeek                                                   *:TfDocPeek*
         Show a lightweight "peek" UI with resolved URL and trace in a
@@ -141,7 +143,9 @@ To route tf-docs -> LSP hover when docs aren't available:
 :TfDocClearCache                                         *:TfDocClearCache*
         Clear all internal resolution caches. Provider and lockfile caches
         normally refresh themselves when files change, including external
-        changes.
+        changes. Registry lookups are kept until this command runs: editing
+        Terraform files keeps every slug already looked up, and only a new
+        symbol or provider version needs a fresh lookup.
 
 :TfDocVersion                                             *:TfDocVersion*
         Display resolved provider versions from .terraform.lock.hcl in a
@@ -157,7 +161,9 @@ internal modules (tf-docs.resolver, tf-docs.ui, ...), whose layout may change
 without notice. open/copy_url/peek/list/resolve take an optional `bufnr` that
 defaults to the current buffer and an optional scope `opts` table. resolve
 additionally accepts a precomputed cursor `context`; clear_cache takes no
-arguments.
+arguments. For a buffer other than the current one, the cursor comes from a
+window showing that buffer (in any tab page), or else from where the cursor
+last left it (the |'quote| mark), never from the current window.
 >lua
   local tf = require("tf-docs")
 
@@ -194,7 +200,11 @@ tf.resolve({bufnr}, {opts})                           *tf-docs.resolve()*
         can route the result themselves.
         opts may contain module_dir and workspace_root to override the scopes
         inferred from the buffer. The returned trace distinguishes module_dir
-        (required_providers) from workspace_root (lockfile).
+        (required_providers) from workspace_root (lockfile). Other fields
+        include kind, type, provider_source, provider_version, url, reason
+        (why no URL was resolved), version_fallback (why provider_version is
+        not an exact lock file pin; see |tf-docs.nvim-resolution|), and
+        error (the detail of an internal error, with reason = "exception").
 
 tf.clear_cache()                                  *tf-docs.clear_cache()*
         Clear all internal resolution caches.
@@ -229,7 +239,7 @@ Default config:
     },
 
     -- Override inferred provider name
-    -- Example: { google-beta = "google" }
+    -- Example: { ["google-beta"] = "google" }
     provider_overrides = {},
 
     -- Module docs (best-effort)
@@ -285,10 +295,10 @@ anchor_providers_allowlist           *tf-docs.nvim-anchor_providers_allowlist*
 
 provider_overrides                           *tf-docs.nvim-provider_overrides*
         Override inferred provider name.
-        Example: { google-beta = "google" } (so google-beta_* types
-        resolve via google). If a provider-backed block includes
-        "provider = <alias>",
-        tf-docs prefers that alias, then applies this override map.
+        Example: { ["google-beta"] = "google" } opens hashicorp/google docs
+        for blocks with `provider = google-beta`. If a provider-backed block
+        includes "provider = <alias>", tf-docs prefers that alias, then
+        applies this override map.
 
 enable_module_docs                           *tf-docs.nvim-enable_module_docs*
         When enabled and the cursor is inside a module block, tf-docs tries to
@@ -317,7 +327,8 @@ enable_registry_lookup                   *tf-docs.nvim-enable_registry_lookup*
         resource and data source of the same name can differ.
         When enabled (default), tf-docs queries the Terraform Registry API for
         the real slug (trying the prefix-stripped slug first, then the full type
-        name) and caches it for the session. If the API does not answer within
+        name) and caches it for the session; concurrent opens of the same
+        symbol share one lookup. If the API does not answer within
         registry_timeout_ms, it falls back to the prefix-stripping heuristic so
         opening docs never blocks; the network result still backfills the cache.
         Requires curl and only applies to public registry "namespace/name"
@@ -330,11 +341,13 @@ registry_timeout_ms                         *tf-docs.nvim-registry_timeout_ms*
 
 ui_select_backend                          *tf-docs.nvim-ui_select_backend*
         UI backend for selection (e.g., :TfDocList):
-          - "auto": use external UI plugins if available (telescope-ui-select,
-            fzf-lua with ui_select, or snacks.nvim picker), otherwise built-in
+          - "auto": call |vim.ui.select()| when a picker or wrapper has
+            replaced Neovim's default implementation (telescope-ui-select,
+            fzf-lua, snacks.nvim, mini.pick, dressing, ...), otherwise use the
+            built-in list. Checked on every call, so lazily registered
+            pickers are picked up.
           - "builtin": always use the built-in floating list (cursor + <CR>)
-          - "vim": always call |vim.ui.select()|; use this for pickers that
-            "auto" does not detect (mini.pick, a custom wrapper, ...)
+          - "vim": always call |vim.ui.select()|, even Neovim's default one
 
         tf-docs has no picker-specific integration. Every external backend
         goes through |vim.ui.select()| with `opts.kind = "tf-docs"`, so a
@@ -390,24 +403,44 @@ For a type like `google_compute_instance`:
    Registry API (see |tf-docs.nvim-enable_registry_lookup|), falling back to
    the prefix-stripping heuristic on timeout/failure.
 
+Provider addresses are compared case-insensitively, and the public registry
+hostnames registry.terraform.io and registry.opentofu.org are dropped, so a
+lock file written by OpenTofu still pins the version of hashicorp/aws.
+Providers from any other hostname (for example HCP Terraform's
+app.terraform.io/<org>/<name> private registry) have no public docs page, so
+they are reported as unresolved instead of producing a broken URL.
+
 The exact built-in types `terraform_data` and `terraform_remote_state` bypass
 required_providers, the lockfile, and Registry lookup. They open the official
 Terraform Developer pages and report `terraform.io/builtin/terraform` in the
 trace.
 
 Fallbacks:
-  - If required_providers is missing: use default_namespace
-    (default: hashicorp)
-  - If lockfile is missing: use default_version (default: latest)
-  - If the provider has no version entry in .terraform.lock.hcl, or has more
-    than one, tf-docs still resolves a URL using the fallback (or first)
-    version and an info-level notice explains which fallback was used.
+  - If required_providers does not declare the provider, the lock file is
+    searched for a provider of the same name (an entry without a version
+    still counts). When several namespaces match, default_namespace wins,
+    then the alphabetically first address. With no match,
+    <default_namespace>/<provider> (default: hashicorp) is used.
+  - If the version cannot be pinned from .terraform.lock.hcl, tf-docs still
+    resolves a URL and reports which fallback it used. |:TfDocPeek| and
+    |:TfDocDebug| always show it next to the version, and opening or copying
+    the URL notifies:
+      lockfile-missing           no lock file in the workspace root;
+                                 uses default_version (info)
+      lockfile-unreadable        the lock file exists but cannot be read;
+                                 uses default_version (warn)
+      lockfile-provider-missing  the provider is not in the lock file;
+                                 uses default_version (info)
+      lockfile-version-missing   the provider entry has no version;
+                                 uses default_version (warn)
+      lockfile-version-multiple  the provider entry has several versions;
+                                 uses the first one (warn)
 
 ==============================================================================
 9. EXAMPLES                                            *tf-docs.nvim-examples*
 
 Resource example:
->lua
+>terraform
   resource "google_compute_instance" "vm" {
     # cursor anywhere inside this block
   }
@@ -418,7 +451,7 @@ Opens:
   resources/compute_instance
 
 Data source example:
->lua
+>terraform
   data "aws_ami" "ubuntu" {
     # ...
   }
@@ -469,7 +502,7 @@ Open the official Terraform Developer pages:
   https://developer.hashicorp.com/terraform/language/state/remote-state-data
 
 Custom provider source example:
->lua
+>terraform
   terraform {
     required_providers {
       mycloud = {
@@ -488,6 +521,12 @@ Opens:
 Anchors (best-effort):
 If your cursor is on `boot_disk` inside `google_compute_instance`, tf-docs may
 append: `#boot_disk-1`
+
+The innermost provider argument or nested block under the cursor is used, and
+a `dynamic "x"` block links to `x`. Terraform meta-arguments and meta blocks
+(count, for_each, depends_on, provider, lifecycle, provisioner, connection)
+are not provider arguments, so the cursor on them (or anywhere inside them)
+opens the page without an anchor.
 
 Anchor behavior is not guaranteed across all providers and is intentionally
 limited by allowlist.

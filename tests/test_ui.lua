@@ -127,11 +127,14 @@ T["ui versions view shows missing lockfile and empty providers"] = function()
   H.reset_state()
   local ui = require("tf-docs.ui")
 
-  local lines = ui._build_versions_lines({}, "/root", {}, false)
+  local lines = ui._build_versions_lines({}, "/root", {}, "missing")
   expect.equality(lines[1], "tf-docs.nvim - Provider Versions")
   expect.equality(lines[3], "Workspace root: /root")
   expect.equality(lines[4], "Lockfile: .terraform.lock.hcl (missing)")
   expect.equality(lines[6], "(no providers found)")
+
+  local unreadable = ui._build_versions_lines({}, "/root", {}, "unreadable")
+  expect.equality(unreadable[4], "Lockfile: .terraform.lock.hcl (unreadable)")
 end
 
 T["ui versions view sorts, aligns, and annotates providers"] = function()
@@ -147,7 +150,7 @@ T["ui versions view sorts, aligns, and annotates providers"] = function()
     ["hashicorp/google"] = { version_missing = true },
   }
 
-  local lines = ui._build_versions_lines(versions, "/root", meta, true)
+  local lines = ui._build_versions_lines(versions, "/root", meta, "found")
   local provider_lines = {}
   for _, line in ipairs(lines) do
     if line:match("^hashicorp/") then
@@ -188,34 +191,39 @@ T["ui window size clamp enforces safe lower/upper bounds"] = function()
   expect.equality(ui._clamp_window_size(1, 20, -1), 1)
 end
 
-T["ui backend detection is cached after first auto-detect"] = function()
+T["auto backend follows whether vim.ui.select has been replaced"] = function()
   H.reset_state()
-  local backend = require("tf-docs.ui_backend")
+  local config = require("tf-docs.config")
+  local ui = require("tf-docs.ui")
 
-  local saved_telescope = package.loaded["telescope"]
-  local saved_telescope_ext = package.loaded["telescope._extensions.ui-select"]
-  local saved_fzf = package.loaded["fzf-lua"]
-  local saved_snacks = package.loaded["snacks.picker"]
+  config.setup({ ui_select_backend = "auto" })
+  expect.equality(ui._has_custom_select(), false)
 
-  package.loaded["telescope"] = {}
-  package.loaded["telescope._extensions.ui-select"] = {}
-  package.loaded["fzf-lua"] = nil
-  package.loaded["snacks.picker"] = nil
+  local saved_select = vim.ui.select
+  local called = false
+  vim.ui.select = function(items, _, on_choice)
+    called = true
+    on_choice(items[1])
+  end
 
-  local first = backend.detect_auto_backend()
+  local detected = ui._has_custom_select()
+  local chosen
+  ui.select({ "only" }, {
+    prompt = "Pick:",
+    format_item = function(item)
+      return item
+    end,
+  }, function(item)
+    chosen = item
+  end)
 
-  package.loaded["telescope"] = nil
-  package.loaded["telescope._extensions.ui-select"] = nil
+  vim.ui.select = saved_select
 
-  local second = backend.detect_auto_backend()
-
-  package.loaded["telescope"] = saved_telescope
-  package.loaded["telescope._extensions.ui-select"] = saved_telescope_ext
-  package.loaded["fzf-lua"] = saved_fzf
-  package.loaded["snacks.picker"] = saved_snacks
-
-  expect.equality(first, "external")
-  expect.equality(second, "external")
+  expect.equality(detected, true)
+  expect.equality(called, true)
+  expect.equality(chosen, "only")
+  -- Restoring the default is noticed on the next call: nothing is cached.
+  expect.equality(ui._has_custom_select(), false)
 end
 
 T["ui.select forwards kind to vim.ui.select when backend is vim"] = function()
@@ -249,84 +257,6 @@ T["ui.select forwards kind to vim.ui.select when backend is vim"] = function()
   expect.equality(observed.opts.kind, "tf-docs")
   expect.equality(observed.opts.prompt, "Pick:")
   expect.equality(chosen, "b")
-end
-
-T["ui.select vim backend bypasses external plugin detection"] = function()
-  H.reset_state()
-  local config = require("tf-docs.config")
-  local ui = require("tf-docs.ui")
-  local backend = require("tf-docs.ui_backend")
-
-  config.setup({ ui_select_backend = "vim" })
-  backend._clear_cache_for_test()
-
-  local saved_select = vim.ui.select
-  local called = false
-  vim.ui.select = function(items, _, on_choice)
-    called = true
-    on_choice(items[1])
-  end
-
-  local saved_detect = backend.detect_auto_backend
-  backend.detect_auto_backend = function()
-    error("detect_auto_backend should not run for the vim backend")
-  end
-
-  local ok = pcall(ui.select, { "only" }, {
-    prompt = "Pick:",
-    format_item = function(item)
-      return item
-    end,
-  }, function() end)
-
-  backend.detect_auto_backend = saved_detect
-  vim.ui.select = saved_select
-
-  expect.equality(ok, true)
-  expect.equality(called, true)
-end
-
-T["ui backend detects fzf-lua through its ui_select provider"] = function()
-  H.reset_state()
-  local backend = require("tf-docs.ui_backend")
-
-  local saved = {
-    telescope = package.loaded["telescope"],
-    ext = package.loaded["telescope._extensions.ui-select"],
-    fzf = package.loaded["fzf-lua"],
-    provider = package.loaded["fzf-lua.providers.ui_select"],
-    snacks = package.loaded["snacks.picker"],
-  }
-  package.loaded["telescope"] = nil
-  package.loaded["telescope._extensions.ui-select"] = nil
-  package.loaded["snacks.picker"] = nil
-
-  package.loaded["fzf-lua"] = {}
-  package.loaded["fzf-lua.providers.ui_select"] = {
-    is_registered = function()
-      return false
-    end,
-  }
-  backend._clear_cache_for_test()
-  local unregistered = backend.detect_auto_backend()
-
-  package.loaded["fzf-lua.providers.ui_select"] = {
-    is_registered = function()
-      return true
-    end,
-  }
-  backend._clear_cache_for_test()
-  local registered = backend.detect_auto_backend()
-
-  package.loaded["telescope"] = saved.telescope
-  package.loaded["telescope._extensions.ui-select"] = saved.ext
-  package.loaded["fzf-lua"] = saved.fzf
-  package.loaded["fzf-lua.providers.ui_select"] = saved.provider
-  package.loaded["snacks.picker"] = saved.snacks
-  backend._clear_cache_for_test()
-
-  expect.equality(unregistered, "builtin")
-  expect.equality(registered, "external")
 end
 
 return T

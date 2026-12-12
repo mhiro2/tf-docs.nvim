@@ -104,21 +104,34 @@ local function expect_stale_list_abort(mutate, expected_message)
   expect.equality(notifications, { { level = "warn", message = expected_message } })
 end
 
-T["setup watches every Terraform source format and the dependency lockfile"] = function()
+T["writing Terraform files and changing directory keep the Registry cache warm"] = function()
   H.reset_state()
   local plugin = require("tf-docs")
+  local cache = require("tf-docs.cache")
 
   plugin.setup()
-  local definitions = vim.api.nvim_get_autocmds({ group = "tf-docs.nvim", event = "BufWritePost" })
-  local patterns = {}
-  for _, def in ipairs(definitions) do
-    if type(def.pattern) == "string" and def.pattern ~= "" then
-      patterns[def.pattern] = true
+  cache.set_slug("slug-key", "instance")
+  cache.set_provider_versions("hashicorp/aws", { versions = { ["5.0.0"] = "1" }, latest = "1" })
+
+  local dir = vim.fn.tempname()
+  vim.fn.mkdir(dir, "p")
+  local previous_cwd = vim.fn.getcwd()
+  H.with_scratch_buf(
+    { name = vim.fs.joinpath(dir, "main.tf"), lines = { 'resource "aws_instance" "x" {}' } },
+    function()
+      vim.bo.buftype = ""
+      vim.cmd("silent write")
+      vim.cmd.lcd(dir)
     end
-  end
-  expect.equality(patterns["*.tf"], true)
-  expect.equality(patterns["*.tf.json"], true)
-  expect.equality(patterns[".terraform.lock.hcl"], true)
+  )
+  vim.cmd.cd(previous_cwd)
+
+  expect.equality(cache.get_slug("slug-key"), "instance")
+  expect.equality(cache.get_provider_versions("hashicorp/aws").latest, "1")
+  expect.equality(#vim.api.nvim_get_autocmds({ group = "tf-docs.nvim", event = "BufWritePost" }), 0)
+  expect.equality(#vim.api.nvim_get_autocmds({ group = "tf-docs.nvim", event = "DirChanged" }), 0)
+
+  vim.fn.delete(dir, "rf")
 end
 
 T["public resolution keeps scopes and context keyed to concrete buffers"] = function()
@@ -355,10 +368,31 @@ T["TfDocDebug outputs trace fields"] = function()
   end)
 
   expect.equality(captured_level, "info")
-  expect.equality(captured_msg:find("module directory: /tmp/root/module") ~= nil, true)
-  expect.equality(captured_msg:find("workspace root: /tmp/root") ~= nil, true)
-  expect.equality(captured_msg:find("kind: data") ~= nil, true)
-  expect.equality(captured_msg:find("url: https://example.com/debug") ~= nil, true)
+  expect.equality(captured_msg:find("Module directory: /tmp/root/module") ~= nil, true)
+  expect.equality(captured_msg:find("Workspace root: /tmp/root") ~= nil, true)
+  expect.equality(captured_msg:find("Kind: data") ~= nil, true)
+  expect.equality(captured_msg:find("URL: https://example.com/debug", 1, true) ~= nil, true)
+end
+
+T["format_trace shows the version fallback and the exception detail"] = function()
+  H.reset_state()
+  local ui = require("tf-docs.ui")
+
+  local lines = table.concat(
+    ui.format_trace({
+      provider_version = "latest",
+      version_fallback = "lockfile-missing",
+      reason = "exception",
+      error = "boom",
+    }),
+    "\n"
+  )
+  expect.equality(lines:find("Version: latest (fallback: lockfile-missing)", 1, true) ~= nil, true)
+  expect.equality(lines:find("Error: boom", 1, true) ~= nil, true)
+
+  local plain = table.concat(ui.format_trace({ provider_version = "5.0.0" }), "\n")
+  expect.equality(plain:find("Version: 5.0.0\n", 1, true) ~= nil, true)
+  expect.equality(plain:find("Error:", 1, true), nil)
 end
 
 T["TfDocDebug uses the configured scope resolver"] = function()
@@ -399,8 +433,8 @@ T["TfDocDebug uses the configured scope resolver"] = function()
   end)
 
   expect.equality(callback_bufnr, vim.api.nvim_get_current_buf())
-  expect.equality(captured_msg:find("module directory: /tmp/debug-module", 1, true) ~= nil, true)
-  expect.equality(captured_msg:find("workspace root: /tmp/debug-workspace", 1, true) ~= nil, true)
+  expect.equality(captured_msg:find("Module directory: /tmp/debug-module", 1, true) ~= nil, true)
+  expect.equality(captured_msg:find("Workspace root: /tmp/debug-workspace", 1, true) ~= nil, true)
 end
 
 T["public API list() propagates scopes without moving the cursor"] = function()
@@ -877,38 +911,28 @@ T["TfDocList uses the configured scope resolver"] = function()
   expect.equality(callback_count, 1)
 end
 
-T["TfDocClearCache clears cache and lockfile meta"] = function()
+T["TfDocClearCache clears cache"] = function()
   H.reset_state()
   local plugin = require("tf-docs")
   local cache = require("tf-docs.cache")
-  local lockfile = require("tf-docs.lockfile")
 
   plugin.setup()
 
-  local tmp_root = vim.fn.tempname()
-  vim.fn.mkdir(tmp_root, "p")
-  local lockfile_path = vim.fs.joinpath(tmp_root, ".terraform.lock.hcl")
-  vim.fn.writefile({
-    'provider "registry.terraform.io/hashicorp/aws" {',
-    "  hashes = []",
-    "}",
-  }, lockfile_path)
-
-  lockfile.resolve(tmp_root)
+  local tmp_root = "/tmp/clear-cache-root"
   cache.set_required(tmp_root, { aws = "hashicorp/aws" }, "required-signature")
-  cache.set_lockfile(tmp_root, { ["hashicorp/aws"] = "1.0.0" }, "lockfile-signature", {})
+  cache.set_lockfile(
+    tmp_root,
+    { versions = { ["hashicorp/aws"] = "1.0.0" }, meta = {}, state = "found" },
+    "lockfile-signature"
+  )
 
-  expect.equality(lockfile.get_meta(tmp_root)["hashicorp/aws"].version_missing, true)
   expect.equality(cache.get_required(tmp_root, "required-signature").aws, "hashicorp/aws")
-  expect.equality(cache.get_lockfile(tmp_root, "lockfile-signature")["hashicorp/aws"], "1.0.0")
+  expect.equality(cache.get_lockfile(tmp_root, "lockfile-signature").versions["hashicorp/aws"], "1.0.0")
 
   vim.api.nvim_cmd({ cmd = "TfDocClearCache" }, {})
 
   expect.equality(cache.get_required(tmp_root, "required-signature"), nil)
   expect.equality(cache.get_lockfile(tmp_root, "lockfile-signature"), nil)
-  expect.equality(next(lockfile.get_meta(tmp_root)), nil)
-
-  vim.fn.delete(tmp_root, "rf")
 end
 
 T["TfDocVersion passes resolved values to UI"] = function()
@@ -932,34 +956,18 @@ T["TfDocVersion passes resolved values to UI"] = function()
       key = "resolve",
       value = function(resolved_root)
         expect.equality(resolved_root, "/tmp/project")
-        return { ["hashicorp/aws"] = "5.30.0" }
-      end,
-    },
-    {
-      target = lockfile,
-      key = "get_meta",
-      value = function(resolved_root)
-        expect.equality(resolved_root, "/tmp/project")
-        return { ["hashicorp/aws"] = {} }
-      end,
-    },
-    {
-      target = vim.uv,
-      key = "fs_stat",
-      value = function(path)
-        expect.equality(path, "/tmp/project/.terraform.lock.hcl")
-        return { type = "file" }
+        return { versions = { ["hashicorp/aws"] = "5.30.0" }, meta = { ["hashicorp/aws"] = {} }, state = "found" }
       end,
     },
     {
       target = ui,
       key = "show_versions",
-      value = function(versions, resolved_root, meta, has_lockfile)
+      value = function(versions, resolved_root, meta, lockfile_state)
         captured = {
           versions = versions,
           workspace_root = resolved_root,
           meta = meta,
-          has_lockfile = has_lockfile,
+          lockfile_state = lockfile_state,
         }
       end,
     },
@@ -969,7 +977,7 @@ T["TfDocVersion passes resolved values to UI"] = function()
 
   expect.equality(captured.workspace_root, "/tmp/project")
   expect.equality(captured.versions["hashicorp/aws"], "5.30.0")
-  expect.equality(captured.has_lockfile, true)
+  expect.equality(captured.lockfile_state, "found")
   expect.equality(callback_bufnr, vim.api.nvim_get_current_buf())
 end
 
@@ -1137,11 +1145,10 @@ T["public API resolve() returns url and trace without opening or notifying"] = f
   expect.equality(log_calls, 0)
 end
 
-T["public API clear_cache() clears cache and lockfile meta"] = function()
+T["public API clear_cache() clears cache"] = function()
   H.reset_state()
   local plugin = require("tf-docs")
   local cache = require("tf-docs.cache")
-  local lockfile = require("tf-docs.lockfile")
 
   plugin.setup()
 
@@ -1151,7 +1158,6 @@ T["public API clear_cache() clears cache and lockfile meta"] = function()
   plugin.clear_cache()
 
   expect.equality(cache.get_required("/tmp/api-root", "api-signature"), nil)
-  expect.equality(next(lockfile.get_meta("/tmp/api-root")), nil)
 end
 
 T["TfDocOpen maps unresolved reason to user-facing message"] = function()
@@ -1198,7 +1204,7 @@ T["TfDocOpen maps unresolved reason to user-facing message"] = function()
   expect.equality(logs[1].msg, "Unable to infer provider from block type under cursor")
 end
 
-T["TfDocOpen still opens but notifies (info) when a version fallback is used"] = function()
+T["TfDocOpen still opens but notifies when a version fallback is used"] = function()
   H.reset_state()
   local plugin = require("tf-docs")
   local log = require("tf-docs.log")
@@ -1207,23 +1213,72 @@ T["TfDocOpen still opens but notifies (info) when a version fallback is used"] =
 
   plugin.setup()
 
-  local opened_url
+  local cases = {
+    { fallback = "lockfile-missing", level = "info", pattern = "No %.terraform%.lock%.hcl" },
+    { fallback = "lockfile-unreadable", level = "warn", pattern = "could not be read" },
+    { fallback = "lockfile-provider-missing", level = "info", pattern = "not in %.terraform%.lock%.hcl" },
+    { fallback = "lockfile-version-missing", level = "warn", pattern = "has no version" },
+    { fallback = "lockfile-version-multiple", level = "warn", pattern = "multiple versions" },
+  }
+
+  for _, case in ipairs(cases) do
+    local opened_url
+    local logs = {}
+    H.with_patches({
+      {
+        target = resolver,
+        key = "resolve",
+        value = function()
+          return "https://example.com/fallback",
+            {
+              url = "https://example.com/fallback",
+              provider_version = "latest",
+              version_fallback = case.fallback,
+            }
+        end,
+      },
+      {
+        target = ui,
+        key = "open",
+        value = function(url)
+          opened_url = url
+          return true
+        end,
+      },
+      {
+        target = log,
+        key = "log",
+        value = function(_, level, msg)
+          table.insert(logs, { level = level, msg = msg })
+        end,
+      },
+    }, function()
+      vim.api.nvim_cmd({ cmd = "TfDocOpen" }, {})
+    end)
+
+    expect.equality(opened_url, "https://example.com/fallback")
+    expect.equality(#logs, 1)
+    expect.equality(logs[1].level, case.level)
+    expect.equality(logs[1].msg:find(case.pattern) ~= nil, true)
+    expect.equality(logs[1].msg:find("latest", 1, true) ~= nil, true)
+  end
+end
+
+T["TfDocOpen reports a resolver exception exactly once at error level"] = function()
+  H.reset_state()
+  local plugin = require("tf-docs")
+  local log = require("tf-docs.log")
+  local resolver = require("tf-docs.resolver")
+
+  plugin.setup()
+
   local logs = {}
   H.with_patches({
     {
       target = resolver,
       key = "resolve",
       value = function()
-        return "https://example.com/fallback",
-          { url = "https://example.com/fallback", reason = "lockfile-version-missing" }
-      end,
-    },
-    {
-      target = ui,
-      key = "open",
-      value = function(url)
-        opened_url = url
-        return true
+        error("boom")
       end,
     },
     {
@@ -1237,10 +1292,9 @@ T["TfDocOpen still opens but notifies (info) when a version fallback is used"] =
     vim.api.nvim_cmd({ cmd = "TfDocOpen" }, {})
   end)
 
-  expect.equality(opened_url, "https://example.com/fallback")
   expect.equality(#logs, 1)
-  expect.equality(logs[1].level, "info")
-  expect.equality(logs[1].msg:find("fallback version") ~= nil, true)
+  expect.equality(logs[1].level, "error")
+  expect.equality(logs[1].msg:find("boom", 1, true) ~= nil, true)
 end
 
 return T
