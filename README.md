@@ -299,9 +299,16 @@ are ignored; a `.tofu` file hides the `.tf` file with the same name (and
 `.tofu.json` hides `.tf.json`), as in OpenTofu, so a module that ships `.tofu`
 files resolves the way OpenTofu reads it; normal files are processed
 first; and override files (`override.tf` or `*_override.tf`, with any of the
-four extensions) are applied afterward in filename order. A provider declaration without an explicit
-`source` clears an earlier source and uses the implied `hashicorp/<local-name>`
-address.
+four extensions) are applied afterward in filename order. A provider
+declaration without an explicit `source` clears an earlier source and uses the
+implied `hashicorp/<local-name>` address.
+
+Terraform 1.17+ also accepts input variables and local values in a provider
+`source`. tf-docs evaluates `var.<name>`, `local.<name>`, and quoted strings
+interpolating them the same way as a module `source` (see `enable_module_docs`
+below). A `source` with no static value uses the lock file's address when
+exactly one locked provider has that name, and is reported as unresolved
+(`provider-source-expression`) otherwise.
 
 For monorepos where path-based discovery is insufficient, `scope_resolver`
 can return `module_dir`, `workspace_root`, or both for each buffer. It applies
@@ -349,8 +356,8 @@ Fallbacks:
 * If `required_providers` does not declare the provider, the lock file is
   searched for a provider of the same name (an entry without a version still
   counts). When several namespaces match, `default_namespace` wins, then the
-  alphabetically first address. With no match, `<default_namespace>/<provider>`
-  (`hashicorp/<provider>`) is used
+  alphabetically first address. With no match,
+  `<default_namespace>/<provider>` (`hashicorp/<provider>`) is used
 * If the version cannot be pinned from `.terraform.lock.hcl`, tf-docs still
   resolves a URL and reports which fallback it used. `:TfDocPeek` and
   `:TfDocDebug` always show it next to the version, and opening or copying the

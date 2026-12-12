@@ -96,6 +96,77 @@ terraform {
   expect.equality(declared.google, true)
 end
 
+T["required_providers returns non-literal sources as expressions"] = function()
+  H.reset_state()
+  local parser = require("tf-docs.required_providers")
+  local sources, declared, expressions = parser.parse_text([[
+required_providers {
+  outside = { source = "acme/outside" }
+}
+terraform {
+  required_providers {
+    aws = {
+      source  = local.aws_source
+      version = "~> 6.0"
+    }
+    google = { source = "${var.namespace}/google", version = "~> 6.0" }
+    random = { source = "hashicorp/random" }
+  }
+}
+]])
+
+  expect.equality(sources, { random = "hashicorp/random" })
+  expect.equality(declared, { aws = true, google = true, random = true })
+  expect.equality(expressions, { aws = "local.aws_source", google = '"${var.namespace}/google"' })
+
+  local _, _, json_expressions = parser.parse_json([[
+{"terraform":{"required_providers":{"aws":{"source":"${var.namespace}/aws"}}}}
+]])
+  expect.equality(json_expressions, { aws = '"${var.namespace}/aws"' })
+end
+
+T["required_providers.resolve evaluates sources from variables and locals"] = function()
+  H.reset_state()
+  local required_providers = require("tf-docs.required_providers")
+
+  local module_dir = vim.fn.tempname()
+  vim.fn.mkdir(module_dir, "p")
+  vim.fn.writefile({
+    'variable "namespace" {',
+    "  const   = true",
+    '  default = "Acme"',
+    "}",
+    'locals { aws_source = "registry.terraform.io/${var.namespace}/aws" }',
+    "terraform {",
+    "  required_providers {",
+    "    aws    = { source = local.aws_source }",
+    "    google = { source = var.unknown }",
+    "    random = { source = var.namespace }",
+    "  }",
+    "}",
+  }, vim.fs.joinpath(module_dir, "main.tf"))
+  vim.fn.writefile({
+    'terraform { required_providers { random = { source = "hashicorp/random" } } }',
+  }, vim.fs.joinpath(module_dir, "override.tf"))
+
+  expect.equality(required_providers.resolve(module_dir, module_dir), {
+    aws = "acme/aws",
+    google = false,
+    random = "hashicorp/random",
+  })
+
+  -- A tfvars file can supply the missing variable later, but only to the
+  -- root module.
+  vim.fn.writefile({
+    'variable "unknown" { const = true }',
+  }, vim.fs.joinpath(module_dir, "variables.tf"))
+  vim.fn.writefile({ 'unknown = "acme/google"' }, vim.fs.joinpath(module_dir, "terraform.tfvars"))
+  expect.equality(required_providers.resolve(module_dir, module_dir).google, "acme/google")
+  expect.equality(required_providers.resolve(module_dir, vim.fs.dirname(module_dir)).google, false)
+
+  vim.fn.delete(module_dir, "rf")
+end
+
 T["required_providers parses Terraform JSON object and array forms"] = function()
   H.reset_state()
   local parser = require("tf-docs.required_providers")

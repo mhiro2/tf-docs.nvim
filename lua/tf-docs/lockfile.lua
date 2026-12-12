@@ -134,9 +134,10 @@ end
 ---without a usable version still count, since their source address is known.
 ---When several namespaces lock the same type, `preferred_namespace` wins and
 ---the remaining ties are broken by address so the result is deterministic.
+---Without `preferred_namespace`, only an unambiguous match is returned.
 ---@param lock TfDocsLockfile
 ---@param provider string
----@param preferred_namespace string
+---@param preferred_namespace string|nil
 ---@return string|nil
 function M.find_source_by_name(lock, provider, preferred_namespace)
   provider = provider:lower()
@@ -151,6 +152,9 @@ function M.find_source_by_name(lock, provider, preferred_namespace)
     end
   end
   table.sort(matches)
+  if not preferred_namespace then
+    return #matches == 1 and matches[1] or nil
+  end
 
   local preferred = preferred_namespace:lower() .. "/" .. provider
   for _, source in ipairs(matches) do

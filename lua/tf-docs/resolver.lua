@@ -133,16 +133,23 @@ function M.resolve(bufnr, opts)
   end
   trace.provider = provider
 
-  local required = required_providers.resolve(module_dir)
+  local required = required_providers.resolve(module_dir, workspace_root)
   local lock = lockfile.resolve(workspace_root)
 
   local source = required[provider]
-  if not source then
-    source = lockfile.find_source_by_name(lock, provider, cfg.default_namespace)
+  if source == false then
+    -- required_providers declares the provider with a source expression that
+    -- has no static value. The lock file still knows the address, but only an
+    -- unambiguous match is safe: the expression may pick any namespace.
+    source = lockfile.find_source_by_name(lock, provider)
+    if not source then
+      trace.reason = "provider-source-expression"
+      return nil, trace
+    end
   end
-  if not source then
-    source = cfg.default_namespace .. "/" .. provider
-  end
+  source = source
+    or lockfile.find_source_by_name(lock, provider, cfg.default_namespace)
+    or (cfg.default_namespace .. "/" .. provider)
   trace.provider_source = source
 
   -- Docs URLs only exist for public-registry providers. A private registry
