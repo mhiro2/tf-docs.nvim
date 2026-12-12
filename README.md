@@ -580,13 +580,9 @@ and Treesitter context. Required-provider and lockfile entries carry filesystem
 signatures, so creation, replacement, and updates made by `terraform init`, Git,
 another editor, or a terminal are detected on the next resolution. Negative
 entries for missing files refresh when those files appear. Modified in-memory
-module files take precedence over disk, including new
-buffers that have not been saved yet.
-
-The cache is also proactively cleared when you write:
-
-* `.terraform.lock.hcl`
-* any `.tf` or `.tf.json` file
+module files take precedence over disk, including new buffers that have not
+been saved yet. Registry responses describe published provider versions, so
+saving files does not clear them; they live for the session.
 
 You can clear every cache manually with `:TfDocClearCache` when troubleshooting.
 
