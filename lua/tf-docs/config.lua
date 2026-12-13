@@ -172,7 +172,7 @@ local function validate(cfg)
 end
 
 default_config = {
-  root_markers = { ".terraform.lock.hcl", "terraform.tf", "main.tf", ".git" },
+  root_markers = { ".terraform.lock.hcl", "terraform.tf", "main.tf", "terraform.tofu", "main.tofu", ".git" },
   scope_resolver = nil,
   default_namespace = "hashicorp",
   default_version = "latest",

@@ -18,6 +18,14 @@ function M.builtin_url(kind, type_name)
   return by_type and type_name and by_type[type_name] or nil
 end
 
+---Docs of a function of the built-in `terraform.io/builtin/terraform`
+---provider, such as `encode_tfvars`.
+---@param name string
+---@return string
+function M.builtin_function_url(name)
+  return "https://developer.hashicorp.com/terraform/language/functions/terraform-" .. name
+end
+
 ---@param source string
 ---@param version string
 ---@return string

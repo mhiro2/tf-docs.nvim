@@ -150,13 +150,17 @@ function M.format_trace(trace)
   if trace.provider_version and trace.version_fallback then
     version = string.format("%s (fallback: %s)", version, trace.version_fallback)
   end
+  local module = trace.module_source or "(none)"
+  if trace.module_source_expression then
+    module = string.format("%s (from %s)", module, trace.module_source_expression)
+  end
   local lines = {
     string.format("URL: %s", trace.url or "(unresolved)"),
     string.format("Module directory: %s", trace.module_dir or "(none)"),
     string.format("Workspace root: %s", trace.workspace_root or "(none)"),
     string.format("Kind: %s", trace.kind or "(none)"),
     string.format("Type: %s", trace.type or "(none)"),
-    string.format("Module: %s", trace.module_source or "(none)"),
+    string.format("Module: %s", module),
     string.format("Provider: %s", trace.provider_source or "(none)"),
     string.format("Version: %s", version),
     string.format("Anchor: %s", trace.anchor or "(none)"),

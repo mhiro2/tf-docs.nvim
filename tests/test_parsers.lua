@@ -96,6 +96,77 @@ terraform {
   expect.equality(declared.google, true)
 end
 
+T["required_providers returns non-literal sources as expressions"] = function()
+  H.reset_state()
+  local parser = require("tf-docs.required_providers")
+  local sources, declared, expressions = parser.parse_text([[
+required_providers {
+  outside = { source = "acme/outside" }
+}
+terraform {
+  required_providers {
+    aws = {
+      source  = local.aws_source
+      version = "~> 6.0"
+    }
+    google = { source = "${var.namespace}/google", version = "~> 6.0" }
+    random = { source = "hashicorp/random" }
+  }
+}
+]])
+
+  expect.equality(sources, { random = "hashicorp/random" })
+  expect.equality(declared, { aws = true, google = true, random = true })
+  expect.equality(expressions, { aws = "local.aws_source", google = '"${var.namespace}/google"' })
+
+  local _, _, json_expressions = parser.parse_json([[
+{"terraform":{"required_providers":{"aws":{"source":"${var.namespace}/aws"}}}}
+]])
+  expect.equality(json_expressions, { aws = '"${var.namespace}/aws"' })
+end
+
+T["required_providers.resolve evaluates sources from variables and locals"] = function()
+  H.reset_state()
+  local required_providers = require("tf-docs.required_providers")
+
+  local module_dir = vim.fn.tempname()
+  vim.fn.mkdir(module_dir, "p")
+  vim.fn.writefile({
+    'variable "namespace" {',
+    "  const   = true",
+    '  default = "Acme"',
+    "}",
+    'locals { aws_source = "registry.terraform.io/${var.namespace}/aws" }',
+    "terraform {",
+    "  required_providers {",
+    "    aws    = { source = local.aws_source }",
+    "    google = { source = var.unknown }",
+    "    random = { source = var.namespace }",
+    "  }",
+    "}",
+  }, vim.fs.joinpath(module_dir, "main.tf"))
+  vim.fn.writefile({
+    'terraform { required_providers { random = { source = "hashicorp/random" } } }',
+  }, vim.fs.joinpath(module_dir, "override.tf"))
+
+  expect.equality(required_providers.resolve(module_dir, module_dir), {
+    aws = "acme/aws",
+    google = false,
+    random = "hashicorp/random",
+  })
+
+  -- A tfvars file can supply the missing variable later, but only to the
+  -- root module.
+  vim.fn.writefile({
+    'variable "unknown" { const = true }',
+  }, vim.fs.joinpath(module_dir, "variables.tf"))
+  vim.fn.writefile({ 'unknown = "acme/google"' }, vim.fs.joinpath(module_dir, "terraform.tfvars"))
+  expect.equality(required_providers.resolve(module_dir, module_dir).google, "acme/google")
+  expect.equality(required_providers.resolve(module_dir, vim.fs.dirname(module_dir)).google, false)
+
+  vim.fn.delete(module_dir, "rf")
+end
+
 T["required_providers parses Terraform JSON object and array forms"] = function()
   H.reset_state()
   local parser = require("tf-docs.required_providers")
@@ -414,6 +485,37 @@ T["required_providers.resolve applies mixed override files in Terraform order"] 
   local got = required_providers.resolve(module_dir)
   expect.equality(got.aws, "final/aws")
   expect.equality(got.google, "hashicorp/google")
+
+  vim.fn.delete(module_dir, "rf")
+end
+
+T["required_providers.resolve reads OpenTofu files and lets .tofu shadow .tf"] = function()
+  H.reset_state()
+  local required_providers = require("tf-docs.required_providers")
+
+  local module_dir = vim.fn.tempname()
+  vim.fn.mkdir(module_dir, "p")
+  local function write(name, line)
+    vim.fn.writefile({ line }, vim.fs.joinpath(module_dir, name))
+  end
+  -- main.tofu replaces main.tf, so main.tf's providers are never read.
+  write("main.tf", 'terraform { required_providers { aws = { source = "tf/aws" } tf_only = {} } }')
+  write("main.tofu", 'terraform { required_providers { aws = { source = "tofu/aws" } } }')
+  write("extra.tofu", 'terraform { required_providers { google = { source = "tofu/google" } } }')
+  write("deps.tf.json", '{"terraform":{"required_providers":{"random":{"source":"tf/random"}}}}')
+  write("deps.tofu.json", '{"terraform":{"required_providers":{"random":{"source":"tofu/random"}}}}')
+  -- Override files apply after every normal file, whatever their extension.
+  write("a_override.tofu", 'terraform { required_providers { google = { source = "override/google" } } }')
+  write("b_override.tf", 'terraform { required_providers { local = { source = "override/local" } } }')
+  write("b_override.tofu", 'terraform { required_providers { local = { source = "tofu-override/local" } } }')
+
+  local got = required_providers.resolve(module_dir)
+  expect.equality(got, {
+    aws = "tofu/aws",
+    google = "override/google",
+    random = "tofu/random",
+    ["local"] = "tofu-override/local",
+  })
 
   vim.fn.delete(module_dir, "rf")
 end

@@ -36,6 +36,22 @@ T["workspace root prefers the nearest marker directory over marker order"] = fun
   expect.equality(got, H.fixture_path("root_priority", "subdir"))
 end
 
+T["default markers find a nested OpenTofu-only workspace"] = function()
+  H.reset_state()
+  local config = require("tf-docs.config")
+  local root = require("tf-docs.root")
+
+  local repo = vim.fn.tempname()
+  local workspace = vim.fs.joinpath(repo, "envs", "dev")
+  vim.fn.mkdir(vim.fs.joinpath(repo, ".git"), "p")
+  vim.fn.mkdir(workspace, "p")
+  vim.fn.writefile({ "" }, vim.fs.joinpath(workspace, "main.tofu"))
+
+  expect.equality(root.find_workspace_root(workspace, config.get()), vim.uv.fs_realpath(workspace))
+
+  vim.fn.delete(repo, "rf")
+end
+
 T["workspace root falls back to an ancestor marker"] = function()
   H.reset_state()
   local config = require("tf-docs.config")

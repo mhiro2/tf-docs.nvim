@@ -268,6 +268,137 @@ T["source-less override uses the implied provider instead of a stale lockfile so
   vim.fn.delete(workspace_root, "rf")
 end
 
+T["resolver falls back to the lock file for a source expression without a static value"] = function()
+  H.reset_state()
+  local resolver = require("tf-docs.resolver")
+
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  vim.fn.writefile({
+    "terraform { required_providers {",
+    "  aws    = { source = var.aws_source }",
+    "  google = { source = var.google_source }",
+    "  http   = { source = var.http_source }",
+    "} }",
+  }, vim.fs.joinpath(workspace_root, "main.tf"))
+  vim.fn.writefile({
+    'provider "registry.terraform.io/acme/aws" {',
+    '  version = "1.2.3"',
+    "}",
+    'provider "registry.terraform.io/hashicorp/http" {',
+    '  version = "3.0.0"',
+    "}",
+    'provider "registry.terraform.io/acme/http" {',
+    '  version = "1.0.0"',
+    "}",
+  }, vim.fs.joinpath(workspace_root, ".terraform.lock.hcl"))
+  local scope = { module_dir = workspace_root, workspace_root = workspace_root }
+
+  local resolved_url, trace =
+    resolver.resolve(0, vim.tbl_extend("force", scope, { context = { kind = "resource", type = "aws_instance" } }))
+  expect.equality(resolved_url, "https://registry.terraform.io/providers/acme/aws/1.2.3/docs/resources/instance")
+  expect.equality(trace.provider_source, "acme/aws")
+
+  local unresolved_url, unresolved = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scope, { context = { kind = "resource", type = "google_compute_instance" } })
+  )
+  expect.equality(unresolved_url, nil)
+  expect.equality(unresolved.provider, "google")
+  expect.equality(unresolved.reason, "provider-source-expression")
+
+  -- Two locked namespaces: the expression may pick either, so none is guessed.
+  local ambiguous_url, ambiguous = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scope, { context = { kind = "data", type = "http", provider_hint = "http" } })
+  )
+  expect.equality(ambiguous_url, nil)
+  expect.equality(ambiguous.reason, "provider-source-expression")
+
+  vim.fn.delete(workspace_root, "rf")
+end
+
+T["resolver opens the provider docs index for provider blocks"] = function()
+  H.reset_state()
+  local resolver = require("tf-docs.resolver")
+
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  vim.fn.writefile({
+    'terraform { required_providers { cloud = { source = "Acme/Cloud" } } }',
+  }, vim.fs.joinpath(workspace_root, "main.tf"))
+  vim.fn.writefile({
+    'provider "registry.terraform.io/acme/cloud" {',
+    '  version = "2.0.0"',
+    "}",
+  }, vim.fs.joinpath(workspace_root, ".terraform.lock.hcl"))
+
+  local resolved_url, trace = resolver.resolve(0, {
+    context = { kind = "provider", provider_hint = "cloud" },
+    module_dir = workspace_root,
+    workspace_root = workspace_root,
+  })
+
+  expect.equality(resolved_url, "https://registry.terraform.io/providers/acme/cloud/2.0.0/docs")
+  expect.equality(trace.provider, "cloud")
+  expect.equality(trace.provider_source, "acme/cloud")
+  expect.equality(trace.provider_version, "2.0.0")
+  expect.equality(trace.version_fallback, nil)
+
+  vim.fn.delete(workspace_root, "rf")
+end
+
+T["resolver opens provider-defined function docs"] = function()
+  H.reset_state()
+  local resolver = require("tf-docs.resolver")
+
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  vim.fn.writefile({
+    'provider "registry.terraform.io/hashicorp/aws" {',
+    '  version = "6.1.0"',
+    "}",
+  }, vim.fs.joinpath(workspace_root, ".terraform.lock.hcl"))
+  local scope = { module_dir = workspace_root, workspace_root = workspace_root }
+
+  local resolved_url, trace = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scope, {
+      context = { kind = "function", type = "arn_parse", provider_hint = "aws", anchor_candidate = nil },
+    })
+  )
+  expect.equality(resolved_url, "https://registry.terraform.io/providers/hashicorp/aws/6.1.0/docs/functions/arn_parse")
+  expect.equality(trace.provider_source, "hashicorp/aws")
+
+  local function function_url(provider, name)
+    return (
+      resolver.resolve(
+        0,
+        vim.tbl_extend("force", scope, { context = { kind = "function", type = name, provider_hint = provider } })
+      )
+    )
+  end
+  local builtin = "https://developer.hashicorp.com/terraform/language/functions/terraform-encode_tfvars"
+
+  -- An undeclared `terraform` can only be the built-in provider.
+  expect.equality(function_url("terraform", "encode_tfvars"), builtin)
+
+  -- Otherwise the declared source decides, whatever the local name.
+  vim.fn.writefile({
+    "terraform { required_providers {",
+    '  tf        = { source = "terraform.io/builtin/terraform" }',
+    '  terraform = { source = "acme/terraform" }',
+    "} }",
+  }, vim.fs.joinpath(workspace_root, "main.tf"))
+  expect.equality(function_url("tf", "encode_tfvars"), builtin)
+  expect.equality(
+    function_url("terraform", "encode_tfvars"),
+    "https://registry.terraform.io/providers/acme/terraform/latest/docs/functions/encode_tfvars"
+  )
+
+  vim.fn.delete(workspace_root, "rf")
+end
+
 T["resolver uses versions from an OpenTofu dependency lock file"] = function()
   H.reset_state()
   local resolver = require("tf-docs.resolver")

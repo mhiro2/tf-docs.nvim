@@ -31,10 +31,11 @@ end
 local unresolved_reason_messages = {
   ["no-context"] = "No supported Terraform block under cursor",
   ["module-disabled"] = "Module docs are disabled by configuration (enable_module_docs=false)",
-  ["module-source-expression"] = "Module source is not a static quoted literal",
+  ["module-source-expression"] = "Module source is neither a quoted string nor a variable or local with a static string value",
   ["module-source-missing"] = "Module block has no source attribute",
   ["module-source-unresolved"] = "Unable to resolve module source URL under cursor",
   ["provider-unresolved"] = "Unable to infer provider from block type under cursor",
+  ["provider-source-expression"] = "Provider source in required_providers has no static value, and .terraform.lock.hcl does not name exactly one matching provider",
   ["provider-source-unsupported"] = "Provider source is not on a public registry; only registry.terraform.io and registry.opentofu.org providers have docs",
   ["url-unresolved"] = "Unable to build Terraform docs URL from current context",
   ["list-context-unresolved"] = "Unable to resolve context for the selected Terraform block",
@@ -203,8 +204,8 @@ end
 ---Build picker-friendly labels for the blocks returned by `ts.list_blocks`.
 ---
 ---Labels use aligned columns so they read well in fuzzy pickers and the
----built-in list alike: `<kind>  <type>.<name>  (line N)`. Modules have no type,
----so their address is just the name.
+---built-in list alike: `<kind>  <type>.<name>  (line N)`. Modules and providers
+---have no type, so their address is just the name.
 ---@param blocks TfDocsBlock[]
 ---@return { label: string, block: TfDocsBlock }[]
 function M._format_list_items(blocks)
@@ -212,7 +213,8 @@ function M._format_list_items(blocks)
   local kind_width, address_width = 0, 0
   for i, block in ipairs(blocks) do
     local address
-    if block.kind == "module" then
+    if not block.type then
+      -- module and provider blocks are addressed by their only label.
       address = block.name
     elseif block.name and block.name ~= "" then
       address = string.format("%s.%s", block.type, block.name)

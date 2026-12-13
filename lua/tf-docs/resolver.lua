@@ -3,10 +3,13 @@ local lockfile = require("tf-docs.lockfile")
 local provider_address = require("tf-docs.provider_address")
 local required_providers = require("tf-docs.required_providers")
 local root = require("tf-docs.root")
+local static_eval = require("tf-docs.static_eval")
 local ts = require("tf-docs.ts")
 local url = require("tf-docs.url")
 
 local M = {}
+
+local BUILTIN_PROVIDER = "terraform.io/builtin/terraform"
 
 ---@class TfDocsResolveOpts: TfDocsScopeOpts
 ---@field context? TfDocsContext
@@ -24,6 +27,7 @@ local M = {}
 ---@field kind string|nil
 ---@field type string|nil
 ---@field module_source string|nil Normalized module source without credentials or query parameters.
+---@field module_source_expression string|nil The variable/local expression the module source came from.
 ---@field module_source_reason string|nil
 ---@field provider string|nil
 ---@field provider_source string|nil
@@ -95,10 +99,20 @@ function M.resolve(bufnr, opts)
       return nil, trace
     end
 
-    local module_url, safe_source = url.module_url(context.module_source or "")
+    local module_source = context.module_source
+    local expression = context.module_source_expression
+    if not module_source and expression then
+      trace.module_source_expression = expression
+      module_source = static_eval.evaluate(expression, static_eval.scope(module_dir, workspace_root))
+      if module_source then
+        trace.module_source_reason = nil
+      end
+    end
+
+    local module_url, safe_source = url.module_url(module_source or "")
     trace.module_source = safe_source
     if not module_url then
-      trace.reason = context.module_source_reason or "module-source-unresolved"
+      trace.reason = trace.module_source_reason or "module-source-unresolved"
       return nil, trace
     end
 
@@ -109,7 +123,7 @@ function M.resolve(bufnr, opts)
   local builtin_url = url.builtin_url(context.kind, context.type)
   if builtin_url then
     trace.provider = "terraform"
-    trace.provider_source = "terraform.io/builtin/terraform"
+    trace.provider_source = BUILTIN_PROVIDER
     trace.url = builtin_url
     return builtin_url, trace
   end
@@ -121,16 +135,38 @@ function M.resolve(bufnr, opts)
   end
   trace.provider = provider
 
-  local required = required_providers.resolve(module_dir)
+  local required = required_providers.resolve(module_dir, workspace_root)
+
+  -- The built-in provider's functions are documented with the language. A
+  -- module names it in required_providers, under any local name; an
+  -- undeclared `terraform` can only mean it, since hashicorp/terraform has no
+  -- functions.
+  if
+    context.kind == "function"
+    and context.type
+    and (required[provider] == BUILTIN_PROVIDER or (provider == "terraform" and required[provider] == nil))
+  then
+    trace.provider_source = BUILTIN_PROVIDER
+    trace.url = url.builtin_function_url(context.type)
+    return trace.url, trace
+  end
+
   local lock = lockfile.resolve(workspace_root)
 
   local source = required[provider]
-  if not source then
-    source = lockfile.find_source_by_name(lock, provider, cfg.default_namespace)
+  if source == false then
+    -- required_providers declares the provider with a source expression that
+    -- has no static value. The lock file still knows the address, but only an
+    -- unambiguous match is safe: the expression may pick any namespace.
+    source = lockfile.find_source_by_name(lock, provider)
+    if not source then
+      trace.reason = "provider-source-expression"
+      return nil, trace
+    end
   end
-  if not source then
-    source = cfg.default_namespace .. "/" .. provider
-  end
+  source = source
+    or lockfile.find_source_by_name(lock, provider, cfg.default_namespace)
+    or (cfg.default_namespace .. "/" .. provider)
   trace.provider_source = source
 
   -- Docs URLs only exist for public-registry providers. A private registry
@@ -159,7 +195,14 @@ function M.resolve(bufnr, opts)
 
   local type_prefix = context.type and context.type:match("^([^_]+)_") or provider
 
-  local base_url = context.type and url.provider_doc_url(context.kind, source, version, context.type, type_prefix)
+  local base_url
+  if context.kind == "provider" then
+    base_url = url.provider_base(source, version)
+  elseif context.kind == "function" and context.type then
+    base_url = url.docs_url(source, version, "functions", context.type)
+  elseif context.type then
+    base_url = url.provider_doc_url(context.kind, source, version, context.type, type_prefix)
+  end
 
   if not base_url then
     trace.reason = "url-unresolved"

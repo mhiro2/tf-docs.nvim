@@ -29,6 +29,9 @@ switching while authoring Terraform.
 
 Features:
 - Open docs for resource/data/ephemeral/action/list/module blocks under cursor
+- Open a provider's docs index from its provider block or required_providers
+  entry
+- Open docs for provider-defined function calls (provider::aws::arn_parse)
 - Resolve provider source (namespace/name) from required_providers
 - Resolve provider version from .terraform.lock.hcl
 - Best-effort deep linking to the argument/block under cursor (#anchor)
@@ -73,6 +76,13 @@ Basic setup with lazy.nvim:
 
 If you want optional Treesitter-based context detection, ensure a `terraform`
 or `hcl` parser is available on your `runtimepath`.
+
+OpenTofu's .tofu files are read for provider resolution, but Neovim does not
+detect their filetype yet. Map them to `terraform` so the keymaps above,
+Treesitter, and your LSP setup apply to them too:
+>lua
+  vim.filetype.add({ extension = { tofu = "terraform" } })
+<
 
 ==============================================================================
 4. LSP INTEGRATION                                      *tf-docs.nvim-lsp*
@@ -119,9 +129,10 @@ To route tf-docs -> LSP hover when docs aren't available:
         Print a resolution trace showing:
           - module directory
           - workspace root
-          - kind (resource/data/ephemeral/action/list/module)
+          - kind (resource/data/ephemeral/action/list/module/provider/
+            function)
           - type name
-          - module source
+          - module source, and the variable or local it came from
           - provider source (namespace/name)
           - provider version, with the fallback reason when it is not an
             exact lock file pin
@@ -220,6 +231,8 @@ Default config:
       ".terraform.lock.hcl",
       "terraform.tf",
       "main.tf",
+      "terraform.tofu",
+      "main.tofu",
       ".git",
     },
 
@@ -313,9 +326,16 @@ enable_module_docs                           *tf-docs.nvim-enable_module_docs*
             "?ref=" query, "//subdir", trailing ".git", and URL credentials
             are stripped). Resolved URLs and traces never retain URL userinfo
             or query parameters.
-        The source must be a direct, static quoted literal. Input-variable,
-        local, and other expressions are reported as unresolved instead of
-        being guessed.
+        The source may be a quoted string, or (Terraform 1.15+, with
+        variables declared `const = true`; OpenTofu infers it) var.<name>,
+        local.<name>, or a quoted string interpolating them. Locals may chain
+        through each other. A variable takes its `default`; in the root
+        module (the workspace root) TF_VAR_<name> overrides it, and
+        terraform.tfvars and *.auto.tfvars (and their .json forms) override
+        both. Values a caller passes to a child module are not read, so a
+        child module uses its defaults. Any other expression (function
+        calls, conditionals, ...) is reported as unresolved instead of being
+        guessed.
         If a URL can't be built, module resolution is treated as "unresolved".
         Only http(s) URLs are opened; any other scheme is refused.
 
@@ -373,18 +393,29 @@ log_level                                             *tf-docs.nvim-log_level*
 
 tf-docs keeps Terraform's filesystem scopes separate:
 - module_dir is the directory containing the current buffer. Provider sources
-  come from every .tf and .tf.json file directly in this directory. Modified
+  come from every .tf, .tf.json, .tofu, and .tofu.json file directly in this
+  directory. Modified
   buffers, including new files not yet present on disk, take precedence.
 - workspace_root is the nearest ancestor directory containing any configured
   root marker. Marker order only breaks ties in one directory. Provider
   versions come from this directory's .terraform.lock.hcl.
 
-For file discovery and ordering, tf-docs follows Terraform's loading rules.
-Basenames starting with `.`, ending with `~`, or wrapped in `#` are ignored.
-Normal files are processed first; override.tf, override.tf.json,
-*_override.tf, and *_override.tf.json are then applied in filename order. A
-provider declaration without an explicit source clears an earlier source and
-uses the implied hashicorp/<local-name> address.
+For file discovery and ordering, tf-docs follows Terraform's and OpenTofu's
+loading rules. Basenames starting with `.`, ending with `~`, or wrapped in `#`
+are ignored. As in OpenTofu, a .tofu file hides the .tf file with the same
+name, and .tofu.json hides .tf.json, so a module that ships .tofu files
+resolves the way OpenTofu reads it. Normal files are processed first;
+override files (override.tf or *_override.tf, with any of the four
+extensions) are then applied in filename order. A provider declaration
+without an explicit source clears an earlier source and uses the implied
+hashicorp/<local-name> address.
+
+Terraform 1.17+ also accepts input variables and local values in a provider
+source. tf-docs evaluates var.<name>, local.<name>, and quoted strings
+interpolating them the same way as a module source (see
+|tf-docs.nvim-enable_module_docs|). A source with no static value uses the
+lock file's address when exactly one locked provider has that name, and is
+reported as unresolved (provider-source-expression) otherwise.
 
 scope_resolver can override either scope for monorepos. It is used by
 :TfDocOpen, :TfDocCopyUrl, :TfDocDebug, :TfDocPeek, :TfDocList, and
@@ -410,8 +441,8 @@ Providers from any other hostname (for example HCP Terraform's
 app.terraform.io/<org>/<name> private registry) have no public docs page, so
 they are reported as unresolved instead of producing a broken URL.
 
-The exact built-in types `terraform_data` and `terraform_remote_state` bypass
-required_providers, the lockfile, and Registry lookup. They open the official
+The exact built-in types `terraform_data` and `terraform_remote_state`, and
+the built-in provider's functions, bypass the lockfile and Registry lookup. They open the official
 Terraform Developer pages and report `terraform.io/builtin/terraform` in the
 trace.
 
@@ -518,6 +549,44 @@ Opens:
   https://registry.terraform.io/providers/mycorp/mycloud/<version>/docs/
   resources/instance
 
+Provider configuration example:
+>terraform
+  terraform {
+    required_providers {
+      mycloud = {            # <- cursor anywhere in this entry
+        source = "mycorp/mycloud"
+      }
+    }
+  }
+
+  provider "mycloud" {       # <- or anywhere in this block
+    region = "us-east-1"
+  }
+<
+
+Opens the provider's docs index, with the version from the lock file:
+  https://registry.terraform.io/providers/mycorp/mycloud/<version>/docs
+
+Provider-defined function example (Terraform 1.8+ / OpenTofu 1.7+; cursor on
+the function name):
+>terraform
+  locals {
+    region = provider::aws::arn_parse(var.arn).region
+  }
+<
+
+Opens:
+  https://registry.terraform.io/providers/hashicorp/aws/<version>/docs/
+  functions/arn_parse
+
+The local name between provider:: and :: resolves through required_providers
+and the lock file like a block's provider does. OpenTofu's
+provider::<name>::<alias>::<function>(...) form works too. Only a call
+counts: a mention in a comment or a string, or a name without `(`, does not.
+The built-in provider's functions (terraform.io/builtin/terraform under any
+local name, or an undeclared `terraform`) open
+https://developer.hashicorp.com/terraform/language/functions/terraform-<name>.
+
 Anchors (best-effort):
 If your cursor is on `boot_disk` inside `google_compute_instance`, tf-docs may
 append: `#boot_disk-1`
@@ -542,8 +611,8 @@ limited by allowlist.
 
 "Wrong provider namespace or version"
   - Check the module directory and workspace root in :TfDocDebug
-  - Ensure terraform { required_providers { ... } } exists in a .tf or
-    .tf.json file directly in the module directory
+  - Ensure terraform { required_providers { ... } } exists in a .tf,
+    .tf.json, .tofu, or .tofu.json file directly in the module directory
   - Ensure .terraform.lock.hcl exists in the detected workspace root
   - For monorepos: the nearest marker directory wins. Configure
     scope_resolver for commands, or pass module_dir and workspace_root to any
@@ -553,11 +622,9 @@ limited by allowlist.
   Parsed required_providers and lockfile cache entries carry filesystem
   signatures. External creation, replacement, and updates are detected on the
   next resolution, including creation after a cached missing-file result.
-  Modified .tf and .tf.json module buffers take precedence over disk,
-  including new unsaved files. Caches are also proactively cleared when you
-  write:
-    - .terraform.lock.hcl
-    - any .tf or .tf.json file
+  Modified module buffers take precedence over disk, including new unsaved
+  files. Registry responses describe published provider versions, so saving
+  files does not clear them; they live for the session.
   Clear every internal cache while troubleshooting with: :TfDocClearCache
 
 "Open URL failures"
