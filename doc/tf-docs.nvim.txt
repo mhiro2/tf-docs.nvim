@@ -75,7 +75,9 @@ Basic setup with lazy.nvim:
 <
 
 If you want optional Treesitter-based context detection, ensure a `terraform`
-or `hcl` parser is available on your `runtimepath`.
+or `hcl` parser is available on your `runtimepath`. Any parser manager can
+provide it, or place `parser/terraform.*` or `parser/hcl.*` on the
+`runtimepath` yourself.
 
 OpenTofu's .tofu files are read for provider resolution, but Neovim does not
 detect their filetype yet. Map them to `terraform` so the keymaps above,
@@ -123,7 +125,9 @@ To route tf-docs -> LSP hover when docs aren't available:
         URL in your default browser via vim.ui.open().
 
 :TfDocCopyUrl                                             *:TfDocCopyUrl*
-        Resolve and copy the URL to your clipboard.
+        Resolve and copy the URL to the clipboard (the + register). Without
+        clipboard support it goes to the unnamed register instead, with a
+        warning.
 
 :TfDocDebug                                                 *:TfDocDebug*
         Print a resolution trace showing:
@@ -186,6 +190,16 @@ last left it (the |'quote| mark), never from the current window.
 
   -- resolve() returns the URL (or nil) and a trace without opening anything.
   local url, trace = tf.resolve()
+
+  -- open, copy_url, peek, list, and resolve accept explicit scopes for
+  -- monorepo integrations.
+  -- Normally these are inferred from the buffer path and root_markers.
+  local scopes = {
+    module_dir = "/repo/modules/network",
+    workspace_root = "/repo/environments/production",
+  }
+  tf.open(0, scopes)
+  url, trace = tf.resolve(0, scopes)
 <
 
 tf.open({bufnr}, {opts})                                 *tf-docs.open()*
@@ -208,7 +222,12 @@ tf.list({bufnr}, {opts})                                 *tf-docs.list()*
 tf.resolve({bufnr}, {opts})                           *tf-docs.resolve()*
         Resolve the docs URL for the buffer. Returns (url|nil, trace) without
         opening a browser or showing the "unresolved" notification, so callers
-        can route the result themselves.
+        can route the result themselves (e.g. K between tf-docs and LSP hover;
+        see |tf-docs.nvim-lsp|). It is synchronous: the URL carries the
+        registry-corrected slug only when that slug is already cached,
+        otherwise the heuristic URL. open, copy_url, and list instead wait
+        for the Registry lookup when the slug is not cached yet (see
+        |tf-docs.nvim-enable_registry_lookup|).
         opts may contain module_dir and workspace_root to override the scopes
         inferred from the buffer. The returned trace distinguishes module_dir
         (required_providers) from workspace_root (lockfile). Other fields
@@ -280,8 +299,8 @@ scope_resolver                                   *tf-docs.nvim-scope_resolver*
         Optional function called with the actual buffer number. It may return
         a table containing module_dir, workspace_root, or both. The callback
         applies to resolution commands (including :TfDocDebug, :TfDocList,
-        and :TfDocVersion) and every Lua action. Explicit Lua action opts take
-        precedence; any missing field is discovered automatically.
+        and :TfDocVersion) and every Lua action that takes opts. Explicit opts
+        take precedence; any missing field is discovered automatically.
 >lua
   require("tf-docs").setup({
     scope_resolver = function(bufnr)
@@ -350,7 +369,8 @@ enable_registry_lookup                   *tf-docs.nvim-enable_registry_lookup*
         name) and caches it for the session; concurrent opens of the same
         symbol share one lookup. If the API does not answer within
         registry_timeout_ms, it falls back to the prefix-stripping heuristic so
-        opening docs never blocks; the network result still backfills the cache.
+        opening docs never blocks; a late successful answer still fills the
+        cache.
         Requires curl and only applies to public registry "namespace/name"
         sources. Set to false to always use the offline heuristic.
 
@@ -366,7 +386,8 @@ ui_select_backend                          *tf-docs.nvim-ui_select_backend*
             fzf-lua, snacks.nvim, mini.pick, dressing, ...), otherwise use the
             built-in list. Checked on every call, so lazily registered
             pickers are picked up.
-          - "builtin": always use the built-in floating list (cursor + <CR>)
+          - "builtin": always use the built-in list, a floating window next
+            to the cursor
           - "vim": always call |vim.ui.select()|, even Neovim's default one
 
         tf-docs has no picker-specific integration. Every external backend
@@ -374,11 +395,39 @@ ui_select_backend                          *tf-docs.nvim-ui_select_backend*
         wrapper around `vim.ui.select` can theme or route tf-docs prompts
         separately from other prompts (e.g. LSP code actions).
 
+        The built-in list is navigated with j/k or <C-n>/<C-p>, confirmed
+        with <CR>, and cancelled with <Esc> or q.
+
         :TfDocList entries are aligned columns so fuzzy matching works on the
         kind, the address, and the line number: >
-            resource   aws_instance.web   (line 3)
-            data       aws_ami.ubuntu     (line 12)
-            module     vpc                (line 31)
+            resource   aws_instance.web                      (line 3)
+            data       aws_ami.ubuntu                        (line 12)
+            ephemeral  aws_secretsmanager_secret_version.db  (line 20)
+            module     vpc                                   (line 31)
+<
+                                                         *tf-docs.nvim-picker*
+        To use your own picker, make it handle |vim.ui.select()|; "auto"
+        then uses it with no further setup:
+          - telescope: load telescope-ui-select.nvim
+          - fzf-lua: require("fzf-lua").register_ui_select() (or
+            `ui_select = true` in its setup)
+          - snacks.nvim: `picker = { ui_select = true }` in
+            require("snacks").setup()
+          - mini.pick: vim.ui.select = require("mini.pick").ui_select
+
+        To customize only tf-docs prompts, wrap vim.ui.select and branch on
+        opts.kind:
+>lua
+  local select = vim.ui.select
+  vim.ui.select = function(items, opts, on_choice)
+    if opts and opts.kind == "tf-docs" then
+      -- Any picker API works here; this example uses snacks.nvim.
+      return Snacks.picker.select(items, vim.tbl_extend("force", opts, {
+        snacks = { layout = { preset = "select" } },
+      }), on_choice)
+    end
+    return select(items, opts, on_choice)
+  end
 <
 
 log_level                                             *tf-docs.nvim-log_level*
@@ -442,9 +491,9 @@ app.terraform.io/<org>/<name> private registry) have no public docs page, so
 they are reported as unresolved instead of producing a broken URL.
 
 The exact built-in types `terraform_data` and `terraform_remote_state`, and
-the built-in provider's functions, bypass the lockfile and Registry lookup. They open the official
-Terraform Developer pages and report `terraform.io/builtin/terraform` in the
-trace.
+the built-in provider's functions, bypass the lockfile and Registry lookup.
+They open the official Terraform Developer pages and report
+`terraform.io/builtin/terraform` in the trace.
 
 Fallbacks:
   - If required_providers does not declare the provider, the lock file is
@@ -528,9 +577,17 @@ Terraform built-in examples:
   }
 <
 
-Open the official Terraform Developer pages:
+These exact built-in types open their official Terraform Developer pages
+rather than the discontinued hashicorp/terraform provider pages:
   https://developer.hashicorp.com/terraform/language/resources/terraform-data
   https://developer.hashicorp.com/terraform/language/state/remote-state-data
+
+The built-in provider's functions, such as
+provider::terraform::encode_tfvars(...), open
+  https://developer.hashicorp.com/terraform/language/functions/terraform-<name>
+when the local name `terraform` is undeclared or declared as
+terraform.io/builtin/terraform (any other local name declared that way works
+too).
 
 Custom provider source example:
 >terraform
@@ -579,13 +636,12 @@ Opens:
   https://registry.terraform.io/providers/hashicorp/aws/<version>/docs/
   functions/arn_parse
 
-The local name between provider:: and :: resolves through required_providers
-and the lock file like a block's provider does. OpenTofu's
+The call is detected in any block, not only in locals. The local name
+between provider:: and :: resolves through required_providers and the lock
+file like a block's provider does. OpenTofu's
 provider::<name>::<alias>::<function>(...) form works too. Only a call
-counts: a mention in a comment or a string, or a name without `(`, does not.
-The built-in provider's functions (terraform.io/builtin/terraform under any
-local name, or an undeclared `terraform`) open
-https://developer.hashicorp.com/terraform/language/functions/terraform-<name>.
+counts: a mention in a comment or a string, a call inside a string template
+("${...}"), or a name without `(` does not.
 
 Anchors (best-effort):
 If your cursor is on `boot_disk` inside `google_compute_instance`, tf-docs may
@@ -619,8 +675,10 @@ limited by allowlist.
     Lua action.
 
 "Cache invalidation"
-  Parsed required_providers and lockfile cache entries carry filesystem
-  signatures. External creation, replacement, and updates are detected on the
+  tf-docs caches parsed required_providers, lockfile data, Registry
+  responses, and Treesitter context. Required-provider and lockfile entries
+  carry filesystem signatures, so creation, replacement, and updates made by
+  `terraform init`, Git, another editor, or a terminal are detected on the
   next resolution, including creation after a cached missing-file result.
   Modified module buffers take precedence over disk, including new unsaved
   files. Registry responses describe published provider versions, so saving
