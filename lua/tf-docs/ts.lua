@@ -8,8 +8,14 @@ local kinds = require("tf-docs.kinds")
 ---@field module_source string|nil
 ---@field module_source_expression string|nil Source text of a non-literal module source.
 ---@field module_source_reason string|nil
+---@field module_name string|nil The module block's label.
+---@field module_version string|nil
+---@field module_version_expression string|nil Source text of a non-literal module version.
 ---@field provider_hint string|nil
 ---@field anchor_candidate string|nil
+---@field reference_name string|nil Name of the block a reference under the cursor points to.
+---@field reference_prefixed boolean|nil Whether the reference names its kind (data., resource., ...).
+---@field enclosing TfDocsContext|nil Context of the block around a reference, used when the reference is not declared.
 
 ---@class TfDocsContextCacheEntry
 ---@field row number
@@ -199,12 +205,15 @@ local function provider_hint_from_expression(expression)
   if #tokens == 1 and tokens[1].kind == "ident" then
     return tokens[1].value
   end
+  -- <name>.<alias>, optionally followed by OpenTofu's instance key:
+  -- <name>.<alias>[each.key].
   if
-    #tokens == 3
+    #tokens >= 3
     and tokens[1].kind == "ident"
     and tokens[2].kind == "symbol"
     and tokens[2].value == "."
     and tokens[3].kind == "ident"
+    and (#tokens == 3 or (tokens[4].kind == "symbol" and tokens[4].value == "[" and tokens[#tokens].value == "]"))
   then
     return tokens[1].value
   end
@@ -309,26 +318,30 @@ local function context_from_ast(bufnr, node)
 
         local attributes = ast_attributes(bufnr, block.body)
         if kind == "module" then
+          local context = {
+            kind = "module",
+            type = nil,
+            module_name = block.labels[1],
+            anchor_candidate = anchor,
+          }
+          if attributes.version then
+            local expression = vim.trim(attributes.version.expression)
+            context.module_version = hcl.decode_quoted_literal(expression)
+            context.module_version_expression = not context.module_version and expression or nil
+          end
           local source = attributes.source
           if not source then
-            return {
-              kind = "module",
-              type = nil,
-              module_source_reason = "module-source-missing",
-              anchor_candidate = anchor,
-            }
+            context.module_source_reason = "module-source-missing"
+            return context
           end
 
           local expression = vim.trim(source.expression)
-          local module_source = hcl.decode_quoted_literal(expression)
-          return {
-            kind = "module",
-            type = nil,
-            module_source = module_source,
-            module_source_expression = not module_source and expression or nil,
-            module_source_reason = not module_source and "module-source-expression" or nil,
-            anchor_candidate = anchor,
-          }
+          context.module_source = hcl.decode_quoted_literal(expression)
+          if not context.module_source then
+            context.module_source_expression = expression
+            context.module_source_reason = "module-source-expression"
+          end
+          return context
         end
 
         local provider = attributes.provider
@@ -565,6 +578,9 @@ local function get_context_fallback(bufnr, cursor)
           module_source = block.module_source,
           module_source_expression = block.module_source_expression,
           module_source_reason = block.module_source_reason,
+          module_name = block.name,
+          module_version = block.module_version,
+          module_version_expression = block.module_version_expression,
           anchor_candidate = anchor,
         }
       end
@@ -580,27 +596,16 @@ local function get_context_fallback(bufnr, cursor)
   return nil
 end
 
----Context for a provider-defined function call name under the cursor, such as
----`provider::aws::arn_parse`. Function calls can appear in any expression, so
----this is checked before (and independently of) the enclosing block.
----@param bufnr number
----@param cursor integer[]
+---Context of a provider-defined function call whose name spans `col`:
+---provider::<local name>::<function>, or OpenTofu's
+---provider::<local name>::<alias>::<function>, followed by `(`.
+---@param tokens TfDocsHclStructuralToken[] Tokens of the cursor row.
+---@param col integer
 ---@return TfDocsContext|nil
-local function function_context(bufnr, cursor)
-  local row, col = cursor[1], cursor[2]
-  local line = vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1]
-  if not line or not line:find("provider::", 1, true) then
-    return nil
-  end
-
-  -- Tokenize the whole buffer so comments, strings, and heredocs that merely
-  -- mention a function never count as a call.
-  local _, line_tokens = hcl.scan_tokens(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
-  local tokens = line_tokens[row] or {}
+local function function_at(tokens, col)
   for index, token in ipairs(tokens) do
     if token.kind == "ident" and token.value == "provider" and token.col <= col then
-      -- provider::<local name>::<function>, or OpenTofu's
-      -- provider::<local name>::<alias>::<function>; the parts are adjacent.
+      -- The parts of the name are adjacent.
       local names = {}
       local cursor_index = index
       while
@@ -622,6 +627,166 @@ local function function_context(bufnr, cursor)
     end
   end
   return nil
+end
+
+-- Prefixes of references to <kind>.<type>.<name>; a resource may be
+-- written with or without its prefix.
+local PREFIXED_REFERENCE_KINDS = { data = true, ephemeral = true, action = true, resource = true }
+
+-- Roots of references that never name a resource, even with an underscore.
+local NON_RESOURCE_ROOTS = {
+  var = true,
+  ["local"] = true,
+  module = true,
+  each = true,
+  count = true,
+  path = true,
+  self = true,
+  terraform = true,
+}
+
+---Attribute names of the traversal that starts at tokens[first], with index
+---and splat steps skipped, the index of its last token, and the token
+---indexes of its index brackets.
+---@param tokens TfDocsHclStructuralToken[]
+---@param first integer
+---@return string[] names, integer last, integer[][] brackets
+local function traversal(tokens, first)
+  local names = { tokens[first].value }
+  local last = first
+  local brackets = {}
+  while tokens[last + 1] do
+    local step = tokens[last + 1]
+    if is_symbol(step, ".") then
+      local attribute = tokens[last + 2]
+      if attribute and attribute.kind == "ident" then
+        names[#names + 1] = attribute.value
+      elseif not is_symbol(attribute, "*") then
+        break
+      end
+      last = last + 2
+    elseif is_symbol(step, "[") then
+      local close = hcl.matching_close(tokens, last + 1, #tokens + 1)
+      if not is_symbol(tokens[close], "]") then
+        break
+      end
+      brackets[#brackets + 1] = { last + 1, close }
+      last = close
+    else
+      break
+    end
+  end
+  return names, last, brackets
+end
+
+---Names that `for` expressions, `dynamic` blocks, and `iterator` arguments
+---bind anywhere in the buffer. A traversal rooted at one of them may be a
+---local symbol rather than a resource, so it is not treated as a reference.
+---@param tokens TfDocsHclStructuralToken[]
+---@return table<string, boolean>
+local function bound_names(tokens)
+  local names = {}
+  for index, token in ipairs(tokens) do
+    local next_token = tokens[index + 1]
+    if token.kind == "ident" and next_token then
+      if token.value == "for" and next_token.kind == "ident" then
+        names[next_token.value] = true
+        if is_symbol(tokens[index + 2], ",") and tokens[index + 3] and tokens[index + 3].kind == "ident" then
+          names[tokens[index + 3].value] = true
+        end
+      elseif token.value == "dynamic" and next_token.kind == "string" and next_token.value then
+        names[next_token.value] = true
+      elseif token.value == "iterator" and is_symbol(next_token, "=") then
+        -- A dynamic block's iterator is a bare name; anything longer is an
+        -- ordinary argument that happens to be called `iterator`.
+        local value, after = tokens[index + 2], tokens[index + 3]
+        if value and value.kind == "ident" and not is_symbol(after, ".") and not is_symbol(after, "[") then
+          names[value.value] = true
+        end
+      end
+    end
+  end
+  return names
+end
+
+---Context of the block a reference such as `aws_instance.web.id`,
+---`data.aws_ami.ubuntu`, or `module.vpc.vpc_id` names. A prefixed
+---reference (data., resource., ...) names its kind for certain; the
+---resolver follows the others only to a declared block, so a local symbol
+---is never taken for a resource. Names bound in the buffer are skipped.
+---@param names string[]
+---@param bound table<string, boolean>
+---@return TfDocsContext|nil
+local function reference_context(names, bound)
+  local root = names[1]
+  if bound[root] then
+    return nil
+  end
+  if PREFIXED_REFERENCE_KINDS[root] then
+    if #names >= 3 then
+      return {
+        kind = root,
+        type = names[2],
+        reference_name = names[3],
+        reference_prefixed = true,
+        anchor_candidate = names[4],
+      }
+    end
+  elseif root == "module" then
+    if #names >= 2 then
+      return { kind = "module", type = nil, module_name = names[2], reference_name = names[2] }
+    end
+  elseif not NON_RESOURCE_ROOTS[root] and #names >= 2 then
+    return { kind = "resource", type = root, reference_name = names[2], anchor_candidate = names[3] }
+  end
+  return nil
+end
+
+---Context of the reference whose traversal spans `col`. A cursor inside an
+---index of a traversal belongs to the expression in the index.
+---@param tokens TfDocsHclStructuralToken[] Tokens of the cursor row.
+---@param col integer
+---@param bound table<string, boolean>
+---@return TfDocsContext|nil
+local function reference_at(tokens, col, bound)
+  for index, token in ipairs(tokens) do
+    if token.col > col then
+      return nil
+    end
+    if token.kind == "ident" and not is_symbol(tokens[index - 1], ".") then
+      local names, last, brackets = traversal(tokens, index)
+      if col < tokens[last].end_col then
+        local in_index = false
+        for _, bracket in ipairs(brackets) do
+          if col >= tokens[bracket[1]].end_col and col < tokens[bracket[2]].col then
+            in_index = true
+          end
+        end
+        if not in_index then
+          return reference_context(names, bound)
+        end
+      end
+    end
+  end
+  return nil
+end
+
+---Context of a function call or a reference under the cursor, found in the
+---expression tokens so comments, strings, and heredocs never count.
+---@param bufnr number
+---@param cursor integer[]
+---@return TfDocsContext|nil
+local function expression_context(bufnr, cursor)
+  local row, col = cursor[1], cursor[2]
+  local line = vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1]
+  if not line or not line:find(".", 1, true) and not line:find("provider::", 1, true) then
+    return nil
+  end
+
+  -- Tokenize the whole buffer: a line may continue a string or a heredoc.
+  local all_tokens, line_tokens = hcl.scan_tokens(vim.api.nvim_buf_get_lines(bufnr, 0, -1, false))
+  local tokens = line_tokens[row] or {}
+  return function_at(tokens, col) or reference_at(tokens, col, bound_names(all_tokens))
 end
 
 ---Cursor of `bufnr` as (1-based row, 0-based col): the current window when
@@ -672,19 +837,22 @@ function M.get_context(bufnr, cursor_pos)
     return nil
   end
 
-  local called = function_context(bufnr, cursor)
-  if called then
-    set_cached_context(bufnr, cursor, called)
-    return called
+  local expression = expression_context(bufnr, cursor)
+  if expression and expression.kind == "function" then
+    set_cached_context(bufnr, cursor, expression)
+    return expression
   end
 
-  local treesitter_status, treesitter_context = get_context_treesitter(bufnr, cursor)
-  if treesitter_status == "ok" then
-    set_cached_context(bufnr, cursor, treesitter_context)
-    return treesitter_context
+  local treesitter_status, context = get_context_treesitter(bufnr, cursor)
+  if treesitter_status ~= "ok" then
+    context = get_context_fallback(bufnr, cursor)
   end
-
-  local context = get_context_fallback(bufnr, cursor)
+  if expression then
+    -- The resolver falls back to the enclosing block when the reference
+    -- names no block of the module, such as a `for` or `dynamic` iterator.
+    expression.enclosing = context
+    context = expression
+  end
   set_cached_context(bufnr, cursor, context)
   return context
 end

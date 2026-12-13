@@ -81,6 +81,21 @@ function M.decode_quoted_literal(raw)
   return table.concat(out)
 end
 
+---The string of a quoted literal wrapped in parentheses, such as
+---`("~> 5.0")`, which HCL evaluates exactly like the bare literal.
+---@param expression string|nil
+---@return string|nil
+function M.parenthesized_literal(expression)
+  if not expression then
+    return nil
+  end
+  local inner = vim.trim(expression)
+  while inner:sub(1, 1) == "(" and inner:sub(-1) == ")" do
+    inner = vim.trim(inner:sub(2, -2))
+  end
+  return M.decode_quoted_literal(inner)
+end
+
 ---@class TfDocsHclStructuralToken
 ---@field kind "ident"|"string"|"symbol"|"heredoc"
 ---@field value string|nil
@@ -104,6 +119,8 @@ end
 ---@field module_source string|nil
 ---@field module_source_expression string|nil Source text of a non-literal module source.
 ---@field module_source_reason string|nil
+---@field module_version string|nil
+---@field module_version_expression string|nil Source text of a non-literal module version.
 ---@field provider_hint string|nil
 
 ---@class TfDocsHclStructure
@@ -205,31 +222,6 @@ local function expression_ends_at(tokens, index, close_token)
   return next_index >= close_token or starts_body_item(tokens, next_index, close_token)
 end
 
----@param tokens TfDocsHclStructuralToken[]
----@param index number
----@param close_token number
----@return string|nil
-local function provider_reference_at(tokens, index, close_token)
-  local provider = tokens[index]
-  if not provider or provider.kind ~= "ident" then
-    return nil
-  end
-
-  local expression_end = index
-  if is_symbol(tokens[index + 1], ".") then
-    local alias = tokens[index + 2]
-    if not alias or alias.kind ~= "ident" then
-      return nil
-    end
-    expression_end = index + 2
-  end
-
-  if not expression_ends_at(tokens, expression_end, close_token) then
-    return nil
-  end
-  return provider.value
-end
-
 local OPENING = { ["{"] = true, ["["] = true, ["("] = true }
 local CLOSING = { ["}"] = true, ["]"] = true, [")"] = true }
 
@@ -255,6 +247,39 @@ local function matching_close(tokens, open, limit)
     end
   end
   return limit - 1
+end
+M.matching_close = matching_close
+
+---@param tokens TfDocsHclStructuralToken[]
+---@param index number
+---@param close_token number
+---@return string|nil
+local function provider_reference_at(tokens, index, close_token)
+  local provider = tokens[index]
+  if not provider or provider.kind ~= "ident" then
+    return nil
+  end
+
+  local expression_end = index
+  if is_symbol(tokens[index + 1], ".") then
+    local alias = tokens[index + 2]
+    if not alias or alias.kind ~= "ident" then
+      return nil
+    end
+    expression_end = index + 2
+    -- OpenTofu selects a provider instance by key: aws.by_region[each.key].
+    if is_symbol(tokens[index + 3], "[") then
+      expression_end = matching_close(tokens, index + 3, close_token)
+      if not is_symbol(tokens[expression_end], "]") then
+        return nil
+      end
+    end
+  end
+
+  if not expression_ends_at(tokens, expression_end, close_token) then
+    return nil
+  end
+  return provider.value
 end
 
 ---Index of the last token of the expression starting at `first`. It ends
@@ -371,6 +396,19 @@ function M.token_text(lines, tokens, first, last)
   return text_range(lines, head.line, head.col, tail.end_line or tail.line, tail.end_col)
 end
 
+---The static string value of an attribute, or else its expression text.
+---@param attribute { first: integer, last: integer }
+---@param tokens TfDocsHclStructuralToken[]
+---@param lines string[]
+---@return string|nil literal, string|nil expression
+local function attribute_value(attribute, tokens, lines)
+  local value = tokens[attribute.first]
+  if attribute.first == attribute.last and value.kind == "string" and value.static then
+    return value.value, nil
+  end
+  return nil, M.token_text(lines, tokens, attribute.first, attribute.last)
+end
+
 ---@param block TfDocsHclStructuralBlock
 ---@param tokens TfDocsHclStructuralToken[]
 ---@param lines string[]
@@ -378,13 +416,16 @@ local function populate_structural_attributes(block, tokens, lines)
   for _, attribute in ipairs(M.body_items(tokens, block.open_token, block.close_token).attributes) do
     if block.kind == "module" and attribute.name == "source" then
       if block.module_source == nil and block.module_source_reason == nil then
-        local value = tokens[attribute.first]
-        if attribute.first == attribute.last and value.kind == "string" and value.static then
-          block.module_source = value.value
-        else
-          block.module_source_expression = M.token_text(lines, tokens, attribute.first, attribute.last)
+        local literal, expression = attribute_value(attribute, tokens, lines)
+        block.module_source = literal
+        if not literal then
+          block.module_source_expression = expression
           block.module_source_reason = "module-source-expression"
         end
+      end
+    elseif block.kind == "module" and attribute.name == "version" then
+      if block.module_version == nil and block.module_version_expression == nil then
+        block.module_version, block.module_version_expression = attribute_value(attribute, tokens, lines)
       end
     elseif kinds.is_provider_backed(block.kind) and attribute.name == "provider" and block.provider_hint == nil then
       block.provider_hint = provider_reference_at(tokens, attribute.first, block.close_token)
@@ -416,7 +457,8 @@ scan_structural_tokens = function(lines)
     local seen_code = false
 
     if heredoc then
-      local delimiter_line = line:gsub("\r$", "")
+      -- The closing marker may be followed by whitespace.
+      local delimiter_line = line:gsub("[ \t\r]*$", "")
       delimiter_line = heredoc.allow_indent and delimiter_line:gsub("^[ \t]*", "") or delimiter_line
       if delimiter_line == heredoc.delimiter then
         heredoc.token.end_line = line_number

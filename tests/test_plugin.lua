@@ -395,6 +395,37 @@ T["format_trace shows the version fallback and the exception detail"] = function
   expect.equality(plain:find("Error:", 1, true), nil)
 end
 
+T["format_trace shows where the module version came from"] = function()
+  H.reset_state()
+  local ui = require("tf-docs.ui")
+  local source = "terraform-aws-modules/vpc/aws"
+  local function module_line(trace)
+    trace.module_source = source
+    for _, line in ipairs(ui.format_trace(trace)) do
+      if vim.startswith(line, "Module:") then
+        return line
+      end
+    end
+  end
+
+  expect.equality(module_line({}), "Module: " .. source)
+  local lines = table.concat(ui.format_trace({ reference = "aws_vpc.main" }), "\n")
+  expect.equality(lines:find("Reference: aws_vpc.main", 1, true) ~= nil, true)
+  expect.equality(
+    module_line({ module_version = "5.1.2", module_version_from = "modules.json" }),
+    "Module: " .. source .. " @ 5.1.2 (from modules.json)"
+  )
+  expect.equality(
+    module_line({ module_version = "5.1.2", module_version_from = "version", module_version_expression = "var.v" }),
+    "Module: " .. source .. " @ 5.1.2 (from var.v)"
+  )
+  -- An expression that did not yield an exact version is not the source.
+  expect.equality(
+    module_line({ module_version = "5.1.2", module_version_from = "modules.json", module_version_expression = "var.v" }),
+    "Module: " .. source .. " @ 5.1.2 (from modules.json)"
+  )
+end
+
 T["TfDocDebug uses the configured scope resolver"] = function()
   H.reset_state()
   local plugin = require("tf-docs")

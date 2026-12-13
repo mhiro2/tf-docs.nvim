@@ -32,6 +32,8 @@ Features:
 - Open a provider's docs index from its provider block or required_providers
   entry
 - Open docs for provider-defined function calls (provider::aws::arn_parse)
+- Open docs for the block a reference names (aws_vpc.main.id,
+  data.aws_ami.ubuntu.id, module.vpc.vpc_id)
 - Resolve provider source (namespace/name) from required_providers
 - Resolve provider version from .terraform.lock.hcl
 - Best-effort deep linking to the argument/block under cursor (#anchor)
@@ -133,10 +135,13 @@ To route tf-docs -> LSP hover when docs aren't available:
         Print a resolution trace showing:
           - module directory
           - workspace root
+          - reference under the cursor, if it named a declared block
           - kind (resource/data/ephemeral/action/list/module/provider/
             function)
           - type name
           - module source, and the variable or local it came from
+          - module version, and where it came from (the version argument,
+            its variable or local, or modules.json)
           - provider source (namespace/name)
           - provider version, with the fallback reason when it is not an
             exact lock file pin
@@ -357,6 +362,25 @@ enable_module_docs                           *tf-docs.nvim-enable_module_docs*
         guessed.
         If a URL can't be built, module resolution is treated as "unresolved".
         Only http(s) URLs are opened; any other scheme is refused.
+
+        A Registry module opens the page of the version the call uses:
+          - a literal `version` that pins one version ("5.1.2" or "= 5.1")
+          - otherwise the version `terraform init` (or `tofu init`)
+            installed, read from .terraform/modules/modules.json (or the
+            same file under a relative $TF_DATA_DIR; an absolute one is not
+            read). The manifest is looked for in the workspace root and in
+            every directory above the module, so a call inside a child
+            module is found through the directory the child was installed
+            in. The installed version is used only while the installed
+            module has the same source, subdirectory included, and
+            satisfies a literal `version` constraint; after changing either,
+            run init again. When the child's directory is called from
+            several places with different installed versions, none is used.
+          - otherwise a `version` variable or local that evaluates to one
+            version, as described above. It comes last because only
+            defaults are known, not the values a caller or `-var` passed.
+        Without either, the module's latest docs open. Other sources ignore
+        `version`.
 
 enable_registry_lookup                   *tf-docs.nvim-enable_registry_lookup*
         The registry doc-page slug is the filename the provider authors chose,
@@ -589,6 +613,17 @@ when the local name `terraform` is undeclared or declared as
 terraform.io/builtin/terraform (any other local name declared that way works
 too).
 
+Registry module example:
+>terraform
+  module "vpc" {
+    source  = "terraform-aws-modules/vpc/aws"
+    version = "~> 5.1"
+  }
+<
+
+Opens the version that `terraform init` installed, such as:
+  https://registry.terraform.io/modules/terraform-aws-modules/vpc/aws/5.1.2
+
 Custom provider source example:
 >terraform
   terraform {
@@ -642,6 +677,44 @@ file like a block's provider does. OpenTofu's
 provider::<name>::<alias>::<function>(...) form works too. Only a call
 counts: a mention in a comment or a string, a call inside a string template
 ("${...}"), or a name without `(` does not.
+
+Reference example (cursor on the reference):
+>terraform
+  resource "aws_subnet" "private" {
+    count = 2
+  }
+
+  resource "aws_instance" "web" {
+    subnet_id = aws_subnet.private[0].id
+  }
+<
+
+Opens the docs of the block the reference names, with the attribute as the
+anchor:
+  https://registry.terraform.io/providers/hashicorp/aws/<version>/docs/
+  resources/subnet#id-1
+
+References to resources (<type>.<name> or resource.<type>.<name>), data
+sources (data.<type>.<name>), ephemeral resources, actions, and modules
+(module.<name>) work. The declaration is looked up among the top-level blocks
+in the configuration files of the module directory, with override files
+applied, and its `provider = <alias>` or a module's source and version are
+used. These may differ from what opening docs inside the declaring block
+gives, since that block alone does not see its override files.
+
+A reference with a kind prefix (data., resource., ...) works without a
+declaration found, such as a data source scoped to a `check` block. Without a
+prefix, <type>.<name> is taken as a reference only when the module declares
+that resource. A name that a `for` expression, a `dynamic` block, or an
+`iterator` binds anywhere in the buffer is never taken as a reference, with
+or without a prefix. Otherwise the docs of the block around the cursor open;
+so does a cursor inside an index such as `[0]`, unless the index holds a
+reference of its own.
+
+A reference must sit on one line, outside string templates ("${...}") and
+comments. A data source scoped to a `check` block resolves by its type
+alone, without its `provider` argument, and declarations in the JSON syntax
+are read from a top-level object only.
 
 Anchors (best-effort):
 If your cursor is on `boot_disk` inside `google_compute_instance`, tf-docs may

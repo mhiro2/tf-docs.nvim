@@ -1,11 +1,15 @@
 local config = require("tf-docs.config")
+local declarations = require("tf-docs.declarations")
+local hcl = require("tf-docs.hcl")
 local lockfile = require("tf-docs.lockfile")
+local module_manifest = require("tf-docs.module_manifest")
 local provider_address = require("tf-docs.provider_address")
 local required_providers = require("tf-docs.required_providers")
 local root = require("tf-docs.root")
 local static_eval = require("tf-docs.static_eval")
 local ts = require("tf-docs.ts")
 local url = require("tf-docs.url")
+local version_constraint = require("tf-docs.version_constraint")
 
 local M = {}
 
@@ -29,10 +33,14 @@ local BUILTIN_PROVIDER = "terraform.io/builtin/terraform"
 ---@field module_source string|nil Normalized module source without credentials or query parameters.
 ---@field module_source_expression string|nil The variable/local expression the module source came from.
 ---@field module_source_reason string|nil
+---@field module_version string|nil The Registry module version the URL pins.
+---@field module_version_from "version"|"modules.json"|nil Where module_version came from.
+---@field module_version_expression string|nil The variable/local expression the module version came from.
 ---@field provider string|nil
 ---@field provider_source string|nil
 ---@field provider_version string|nil
 ---@field version_fallback TfDocsVersionFallback|nil Why provider_version is not an exact lock file pin.
+---@field reference string|nil Address of the reference under the cursor, such as aws_instance.web.
 ---@field anchor string|nil
 ---@field url string|nil
 ---@field reason string|nil
@@ -48,7 +56,9 @@ local function infer_provider(type_name, provider_hint, overrides)
     if not type_name then
       return nil
     end
-    p = type_name:match("^([^_]+)_")
+    -- The implied provider is the type's first word: aws_instance -> aws,
+    -- and a type without an underscore names its provider (http -> http).
+    p = type_name:match("^([^_]+)")
     if not p then
       return nil
     end
@@ -68,6 +78,83 @@ local function allow_anchor(source, allowlist)
   return false
 end
 
+---The version a Registry module call uses: a literal `version` that pins one
+---version; else the version `terraform init` installed, while the installed
+---module still has the same source and satisfies a literal constraint; else
+---a `version` expression that evaluates to one version. The installed
+---version wins over an evaluated one because the evaluation sees only
+---defaults, not the values a caller or `init -var` passed.
+---@param context TfDocsContext
+---@param module_source string
+---@param module_dir string|nil
+---@param workspace_root string|nil
+---@param trace TfDocsTrace
+---@return string|nil version, "version"|"modules.json"|nil from
+local function pinned_module_version(context, module_source, module_dir, workspace_root, trace)
+  local literal = context.module_version or hcl.parenthesized_literal(context.module_version_expression)
+  local exact = literal and version_constraint.exact(literal)
+  if exact then
+    return exact, "version"
+  end
+
+  -- Only a literal constraint can rule the installed version out: an
+  -- evaluated one may differ from the value init actually used.
+  local installed = module_manifest.installed(workspace_root, module_dir, context.module_name)
+  if
+    installed
+    and installed.version
+    and installed.registry_source == module_manifest.registry_source(module_source)
+    and (not literal or version_constraint.allows(literal, installed.version))
+  then
+    local version = version_constraint.parse(installed.version)
+    if version then
+      return version_constraint.format(version), "modules.json"
+    end
+  end
+
+  local expression = context.module_version_expression
+  if expression and not literal then
+    trace.module_version_expression = expression
+    local evaluated = static_eval.evaluate(expression, static_eval.scope(module_dir, workspace_root))
+    exact = evaluated and version_constraint.exact(evaluated)
+    if exact then
+      return exact, "version"
+    end
+  end
+  return nil, nil
+end
+
+---Context of the block a reference under the cursor names, completed with
+---what its declaration in the module says (the provider of a resource, the
+---source and version of a module, override files applied). A prefixed
+---reference (data., resource., ...) stands without a declaration, which may
+---be out of reach, such as a data source scoped to a `check` block. Any other
+---reference that names no declared block may be a local symbol, such as an
+---iterator, and gives way to the enclosing block.
+---@param context TfDocsContext
+---@param module_dir string|nil
+---@return TfDocsContext|nil context, string|nil address
+local function follow_reference(context, module_dir)
+  local declaration = declarations.find(module_dir, context.kind, context.type, context.reference_name)
+  if not declaration and not context.reference_prefixed then
+    return context.enclosing, nil
+  end
+
+  local address
+  if context.kind == "module" then
+    address = "module." .. context.reference_name
+  elseif context.kind == "resource" then
+    address = context.type .. "." .. context.reference_name
+  else
+    address = string.format("%s.%s.%s", context.kind, context.type, context.reference_name)
+  end
+  local followed = vim.tbl_extend("force", {}, context, declaration or {})
+  followed.reference_name = nil
+  followed.reference_prefixed = nil
+  followed.enclosing = nil
+  return followed, address
+end
+
 ---@param bufnr number
 ---@param opts TfDocsResolveOpts|nil
 ---@return string|nil, TfDocsTrace
@@ -83,6 +170,9 @@ function M.resolve(bufnr, opts)
   trace.workspace_root = workspace_root
 
   local context = opts.context or ts.get_context(bufnr)
+  if context and context.reference_name then
+    context, trace.reference = follow_reference(context, module_dir)
+  end
   if not context then
     trace.reason = "no-context"
     return nil, trace
@@ -109,11 +199,20 @@ function M.resolve(bufnr, opts)
       end
     end
 
-    local module_url, safe_source = url.module_url(module_source or "")
+    local module_url, safe_source, registry_address = url.module_url(module_source or "")
     trace.module_source = safe_source
     if not module_url then
       trace.reason = trace.module_source_reason or "module-source-unresolved"
       return nil, trace
+    end
+
+    if registry_address then
+      local version, from = pinned_module_version(context, module_source, module_dir, workspace_root, trace)
+      if version then
+        module_url = url.module_version_url(registry_address, version)
+        trace.module_version = version
+        trace.module_version_from = from
+      end
     end
 
     trace.url = module_url

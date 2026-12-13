@@ -38,9 +38,10 @@ Place the cursor and run `:TfDocOpen` (or your keymap):
 | Cursor on | Opens |
 |---|---|
 | `resource`, `data`, `ephemeral`, `action`, or `list` block | The type's page in the provider docs |
-| `module` block with a Registry or remote source | The Registry module page or the source repository |
+| `module` block with a Registry or remote source | The Registry module page at the pinned or installed version, or the source repository |
 | `provider` block or `required_providers` entry | The provider's docs index |
 | `provider::aws::arn_parse(...)` call | The function's page in the provider docs |
+| A reference such as `aws_vpc.main.id`, `data.aws_ami.ubuntu.id`, or `module.vpc.vpc_id` | The docs of the block it names, as declared in the module |
 | Terraform built-ins: `terraform_data`, `terraform_remote_state`, `provider::terraform::*` | The official Terraform Developer page |
 | A provider argument or nested block | The same page, with an `#anchor` when available (best-effort) |
 
@@ -197,6 +198,8 @@ pins the version from the lock file, and opens
 A module or provider `source` written as `var.<name>`, `local.<name>`, or a
 string interpolating them is evaluated from the variable's `default`, and in
 the root module from `TF_VAR_*` and the automatically loaded tfvars files.
+A Registry module opens the version its `version` pins, or else the version
+`terraform init` installed (from `.terraform/modules/modules.json`).
 An undeclared provider falls back to the lock file and then
 `default_namespace`, and a version missing from the lock file falls back to
 `default_version`. `:TfDocPeek` shows what each step resolved and which
