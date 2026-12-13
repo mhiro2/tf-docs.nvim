@@ -222,31 +222,6 @@ local function expression_ends_at(tokens, index, close_token)
   return next_index >= close_token or starts_body_item(tokens, next_index, close_token)
 end
 
----@param tokens TfDocsHclStructuralToken[]
----@param index number
----@param close_token number
----@return string|nil
-local function provider_reference_at(tokens, index, close_token)
-  local provider = tokens[index]
-  if not provider or provider.kind ~= "ident" then
-    return nil
-  end
-
-  local expression_end = index
-  if is_symbol(tokens[index + 1], ".") then
-    local alias = tokens[index + 2]
-    if not alias or alias.kind ~= "ident" then
-      return nil
-    end
-    expression_end = index + 2
-  end
-
-  if not expression_ends_at(tokens, expression_end, close_token) then
-    return nil
-  end
-  return provider.value
-end
-
 local OPENING = { ["{"] = true, ["["] = true, ["("] = true }
 local CLOSING = { ["}"] = true, ["]"] = true, [")"] = true }
 
@@ -272,6 +247,39 @@ local function matching_close(tokens, open, limit)
     end
   end
   return limit - 1
+end
+M.matching_close = matching_close
+
+---@param tokens TfDocsHclStructuralToken[]
+---@param index number
+---@param close_token number
+---@return string|nil
+local function provider_reference_at(tokens, index, close_token)
+  local provider = tokens[index]
+  if not provider or provider.kind ~= "ident" then
+    return nil
+  end
+
+  local expression_end = index
+  if is_symbol(tokens[index + 1], ".") then
+    local alias = tokens[index + 2]
+    if not alias or alias.kind ~= "ident" then
+      return nil
+    end
+    expression_end = index + 2
+    -- OpenTofu selects a provider instance by key: aws.by_region[each.key].
+    if is_symbol(tokens[index + 3], "[") then
+      expression_end = matching_close(tokens, index + 3, close_token)
+      if not is_symbol(tokens[expression_end], "]") then
+        return nil
+      end
+    end
+  end
+
+  if not expression_ends_at(tokens, expression_end, close_token) then
+    return nil
+  end
+  return provider.value
 end
 
 ---Index of the last token of the expression starting at `first`. It ends
@@ -449,7 +457,8 @@ scan_structural_tokens = function(lines)
     local seen_code = false
 
     if heredoc then
-      local delimiter_line = line:gsub("\r$", "")
+      -- The closing marker may be followed by whitespace.
+      local delimiter_line = line:gsub("[ \t\r]*$", "")
       delimiter_line = heredoc.allow_indent and delimiter_line:gsub("^[ \t]*", "") or delimiter_line
       if delimiter_line == heredoc.delimiter then
         heredoc.token.end_line = line_number

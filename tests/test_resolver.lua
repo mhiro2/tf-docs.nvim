@@ -457,6 +457,151 @@ T["resolver reads the module manifest from TF_DATA_DIR"] = function()
   expect.equality(resolved_url, VPC_URL .. "/5.1.2")
 end
 
+---@param files table<string, string[]>
+---@return string module_dir
+local function write_module(files)
+  local module_dir = vim.fn.tempname()
+  vim.fn.mkdir(module_dir, "p")
+  for name, lines in pairs(files) do
+    vim.fn.writefile(lines, vim.fs.joinpath(module_dir, name))
+  end
+  return module_dir
+end
+
+T["resolver follows a reference to the block it names"] = function()
+  H.reset_state()
+  require("tf-docs.config").setup({
+    default_version = "9.9.9",
+    anchor_providers_allowlist = { "hashicorp/aws", "hashicorp/google-beta" },
+  })
+  local resolver = require("tf-docs.resolver")
+  local module_dir = write_module({
+    ["main.tf"] = {
+      'resource "google_compute_instance" "vm" {',
+      "  provider = google-beta",
+      "}",
+      'data "aws_ami" "ubuntu" {}',
+      'module "vpc" {',
+      '  source  = "terraform-aws-modules/vpc/aws"',
+      '  version = "5.1.2"',
+      "}",
+    },
+  })
+  local scopes = { module_dir = module_dir, workspace_root = module_dir }
+  local function resolve(context)
+    return resolver.resolve(0, vim.tbl_extend("force", scopes, { context = context }))
+  end
+
+  local resolved_url, trace = resolve({
+    kind = "resource",
+    type = "google_compute_instance",
+    reference_name = "vm",
+    anchor_candidate = "self_link",
+  })
+  expect.equality(
+    resolved_url,
+    "https://registry.terraform.io/providers/hashicorp/google-beta/9.9.9/docs/resources/compute_instance#self_link-1"
+  )
+  expect.equality(trace.reference, "google_compute_instance.vm")
+
+  resolved_url, trace = resolve({ kind = "data", type = "aws_ami", reference_name = "ubuntu", anchor_candidate = "id" })
+  expect.equality(
+    resolved_url,
+    "https://registry.terraform.io/providers/hashicorp/aws/9.9.9/docs/data-sources/ami#id-1"
+  )
+  expect.equality(trace.reference, "data.aws_ami.ubuntu")
+
+  resolved_url, trace = resolve({ kind = "module", module_name = "vpc", reference_name = "vpc" })
+  expect.equality(resolved_url, "https://registry.terraform.io/modules/terraform-aws-modules/vpc/aws/5.1.2")
+  expect.equality(trace.reference, "module.vpc")
+end
+
+T["resolver falls back to the enclosing block for an undeclared reference"] = function()
+  H.reset_state()
+  require("tf-docs.config").setup({ default_version = "9.9.9" })
+  local resolver = require("tf-docs.resolver")
+  local module_dir = write_module({ ["main.tf"] = { 'resource "aws_instance" "web" {}' } })
+  local scopes = { module_dir = module_dir, workspace_root = module_dir }
+  local enclosing = { kind = "resource", type = "aws_instance" }
+
+  -- e.g. the iterator of `dynamic "ingress_rule"`: ingress_rule.value
+  local resolved_url, trace = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scopes, {
+      context = { kind = "resource", type = "ingress_rule", reference_name = "value", enclosing = enclosing },
+    })
+  )
+  expect.equality(resolved_url, "https://registry.terraform.io/providers/hashicorp/aws/9.9.9/docs/resources/instance")
+  expect.equality(trace.reference, nil)
+
+  resolved_url, trace = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scopes, {
+      context = { kind = "module", module_name = "missing", reference_name = "missing" },
+    })
+  )
+  expect.equality(resolved_url, nil)
+  expect.equality(trace.reason, "no-context")
+end
+
+T["resolver follows a prefixed reference without a declaration"] = function()
+  H.reset_state()
+  require("tf-docs.config").setup({ default_version = "9.9.9" })
+  local resolver = require("tf-docs.resolver")
+  local module_dir = write_module({ ["main.tf"] = { 'check "health" {', '  data "http" "endpoint" {}', "}" } })
+
+  -- A data source scoped to a check block is not indexed.
+  local resolved_url, trace = resolver.resolve(0, {
+    module_dir = module_dir,
+    workspace_root = module_dir,
+    context = { kind = "data", type = "http", reference_name = "endpoint", reference_prefixed = true },
+  })
+  expect.equality(resolved_url, "https://registry.terraform.io/providers/hashicorp/http/9.9.9/docs/data-sources/http")
+  expect.equality(trace.reference, "data.http.endpoint")
+end
+
+T["resolver reads declarations from JSON and override files"] = function()
+  H.reset_state()
+  require("tf-docs.config").setup({ default_version = "9.9.9" })
+  local resolver = require("tf-docs.resolver")
+  local module_dir = write_module({
+    ["main.tf.json"] = {
+      vim.json.encode({
+        module = { vpc = { source = "terraform-aws-modules/vpc/aws" } },
+        resource = { google_compute_instance = { { vm = { provider = "google-beta.west" } } } },
+      }),
+    },
+    ["override.tf"] = {
+      'module "vpc" {',
+      '  source = "terraform-aws-modules/eks/aws"',
+      "}",
+    },
+    ["z_override.tf.json"] = {
+      vim.json.encode({ module = { vpc = { { version = "1.0.0" }, { version = "2.0.0" } } } }),
+    },
+  })
+  local scopes = { module_dir = module_dir, workspace_root = module_dir }
+
+  local resolved_url = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scopes, {
+      context = { kind = "module", module_name = "vpc", reference_name = "vpc" },
+    })
+  )
+  expect.equality(resolved_url, "https://registry.terraform.io/modules/terraform-aws-modules/eks/aws/2.0.0")
+
+  resolved_url = resolver.resolve(
+    0,
+    vim.tbl_extend("force", scopes, {
+      context = { kind = "resource", type = "google_compute_instance", reference_name = "vm" },
+    })
+  )
+  expect.equality(
+    resolved_url,
+    "https://registry.terraform.io/providers/hashicorp/google-beta/9.9.9/docs/resources/compute_instance"
+  )
+end
+
 T["resolver reads provider source from the module and version from the workspace"] = function()
   H.reset_state()
   local resolver = require("tf-docs.resolver")

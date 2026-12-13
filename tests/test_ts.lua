@@ -350,6 +350,40 @@ T["ts.get_context skips meta-arguments and maps dynamic blocks to their label"] 
   end
 end
 
+T["ts.get_context reads the provider of an OpenTofu provider instance on both paths"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    'resource "aws_instance" "web" {',
+    "  for_each = var.regions",
+    "  provider = aws.by_region[each.key]",
+    "  ami      = data.x_y.z",
+    "  user_data = <<EOF",
+    "aws_vpc.main.id",
+    "EOF  ",
+    "  subnet_id = aws_subnet.private.id",
+    "}",
+  }
+  local function context(row, col)
+    return H.with_scratch_buf({ lines = lines, cursor = { row, col } }, function(bufnr)
+      return ts.get_context(bufnr)
+    end)
+  end
+  local ctx = H.with_no_treesitter(function()
+    return context(2, 2)
+  end)
+  expect.equality(ctx.provider_hint, "aws")
+  -- A closing heredoc marker may be followed by whitespace.
+  ctx = H.with_no_treesitter(function()
+    return context(8, 16)
+  end)
+  expect.equality({ ctx.type, ctx.reference_name }, { "aws_subnet", "private" })
+  if pcall(vim.treesitter.language.add, "terraform") then
+    ts.clear_context_cache()
+    expect.equality(context(2, 2).provider_hint, "aws")
+  end
+end
+
 T["ts.get_context extracts provider_hint from provider = google.foo"] = function()
   H.reset_state()
   local ts = require("tf-docs.ts")
@@ -882,6 +916,123 @@ T["ts.get_context reads the module name and version on both paths"] = function()
       return context(lines)
     end)
   end
+end
+
+T["ts.get_context detects references on both paths"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    'resource "aws_instance" "web" {',
+    "  subnet_id = aws_subnet.private[0].id # aws_vpc.main.id",
+    "  ami       = data.aws_ami.ubuntu.image_id",
+    "  vpc_id    = module.vpc.vpc_id",
+    "  ips       = aws_instance.peer[*].private_ip",
+    '  name      = "aws_vpc.main.id"',
+    "  tags      = { for k, v in var.tags : k => v if each.value != local.a_b.c }",
+    "  arn       = provider::aws::arn_parse(aws_iam_role.app.arn).region",
+    "}",
+  }
+  local function context_at(row, text)
+    local col = lines[row]:find(text, 1, true) - 1
+    return H.with_scratch_buf({ lines = lines, cursor = { row, col } }, function(bufnr)
+      return ts.get_context(bufnr)
+    end)
+  end
+  local function check(get)
+    local ctx = get(2, "private[0]")
+    expect.equality(
+      { ctx.kind, ctx.type, ctx.reference_name, ctx.anchor_candidate },
+      { "resource", "aws_subnet", "private", "id" }
+    )
+    expect.equality(ctx.enclosing.kind, "resource")
+    expect.equality(ctx.enclosing.type, "aws_instance")
+    expect.equality(ctx.enclosing.anchor_candidate, "subnet_id")
+
+    ctx = get(3, "ubuntu")
+    expect.equality(
+      { ctx.kind, ctx.type, ctx.reference_name, ctx.anchor_candidate },
+      { "data", "aws_ami", "ubuntu", "image_id" }
+    )
+    ctx = get(4, "module.vpc")
+    expect.equality({ ctx.kind, ctx.module_name, ctx.reference_name }, { "module", "vpc", "vpc" })
+    ctx = get(5, "private_ip")
+    expect.equality({ ctx.type, ctx.reference_name, ctx.anchor_candidate }, { "aws_instance", "peer", "private_ip" })
+
+    -- Comments, strings, and references that never name a resource.
+    for _, case in ipairs({ { 2, "aws_vpc" }, { 6, "aws_vpc" }, { 7, "var.tags" }, { 7, "each" }, { 7, "a_b" } }) do
+      ctx = get(case[1], case[2])
+      expect.equality({ case[2], ctx.kind, ctx.type, ctx.reference_name }, { case[2], "resource", "aws_instance", nil })
+    end
+
+    ctx = get(8, "arn_parse")
+    expect.equality({ ctx.kind, ctx.type }, { "function", "arn_parse" })
+    ctx = get(8, "aws_iam_role")
+    expect.equality({ ctx.type, ctx.reference_name, ctx.anchor_candidate }, { "aws_iam_role", "app", "arn" })
+  end
+
+  check(function(row, text)
+    return H.with_no_treesitter(function()
+      return context_at(row, text)
+    end)
+  end)
+  if pcall(vim.treesitter.language.add, "terraform") then
+    check(function(row, text)
+      ts.clear_context_cache()
+      return context_at(row, text)
+    end)
+  end
+end
+
+T["ts.get_context separates references from indexes, iterators, and object attributes"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local lines = {
+    'resource "aws_instance" "web" {',
+    "  a = aws_subnet.private[aws_eip.main.id].id",
+    "  b = [for aws_vpc in var.items : aws_vpc.main.id]",
+    "  c = resource.aws_vpc.main.arn",
+    "  d = local.settings. aws_eip.main.id",
+    '  dynamic "ingress_rule" {',
+    "    content {",
+    "      e = ingress_rule.value.port",
+    "    }",
+    "  }",
+    "  f = aws_eip . main.id",
+    "  g = [for data in var.items : data.aws_ami.x.id]",
+    "  iterator = aws_eip.main.id",
+    "  h = example.main.id",
+    "  i = aws_subnet.private [0].id",
+    "}",
+  }
+  local function context_at(row, text)
+    local col = lines[row]:find(text, 1, true) - 1
+    return H.with_no_treesitter(function()
+      return H.with_scratch_buf({ lines = lines, cursor = { row, col } }, function(bufnr)
+        return ts.get_context(bufnr)
+      end)
+    end)
+  end
+  local function reference(row, text)
+    local ctx = context_at(row, text)
+    return { ctx.kind, ctx.type, ctx.reference_name }
+  end
+
+  expect.equality(reference(2, "aws_eip"), { "resource", "aws_eip", "main" })
+  expect.equality(reference(2, "private"), { "resource", "aws_subnet", "private" })
+  expect.equality(reference(2, "].id"), { "resource", "aws_subnet", "private" })
+  -- Bound by a for expression or a dynamic block: not a reference.
+  expect.equality(reference(3, "aws_vpc.main"), { "resource", "aws_instance", nil })
+  expect.equality(reference(8, "ingress_rule"), { "resource", "aws_instance", nil })
+  expect.equality(context_at(4, "aws_vpc").reference_prefixed, true)
+  expect.equality(reference(4, "aws_vpc"), { "resource", "aws_vpc", "main" })
+  expect.equality(reference(5, "aws_eip"), { "resource", "aws_instance", nil })
+  expect.equality(reference(11, "main"), { "resource", "aws_eip", "main" })
+  expect.equality(reference(12, "aws_ami"), { "resource", "aws_instance", nil })
+  -- An argument called iterator binds nothing.
+  expect.equality(reference(13, "aws_eip"), { "resource", "aws_eip", "main" })
+  -- Without an underscore the resolver still needs the declaration.
+  expect.equality(reference(14, "example"), { "resource", "example", "main" })
+  expect.equality(context_at(15, "id").anchor_candidate, "id")
 end
 
 T["ts.get_context fallback ignores provider references in comments strings and heredocs"] = function()

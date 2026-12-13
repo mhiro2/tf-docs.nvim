@@ -409,6 +409,8 @@ T["format_trace shows where the module version came from"] = function()
   end
 
   expect.equality(module_line({}), "Module: " .. source)
+  local lines = table.concat(ui.format_trace({ reference = "aws_vpc.main" }), "\n")
+  expect.equality(lines:find("Reference: aws_vpc.main", 1, true) ~= nil, true)
   expect.equality(
     module_line({ module_version = "5.1.2", module_version_from = "modules.json" }),
     "Module: " .. source .. " @ 5.1.2 (from modules.json)"

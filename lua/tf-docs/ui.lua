@@ -165,6 +165,7 @@ function M.format_trace(trace)
     string.format("URL: %s", trace.url or "(unresolved)"),
     string.format("Module directory: %s", trace.module_dir or "(none)"),
     string.format("Workspace root: %s", trace.workspace_root or "(none)"),
+    string.format("Reference: %s", trace.reference or "(none)"),
     string.format("Kind: %s", trace.kind or "(none)"),
     string.format("Type: %s", trace.type or "(none)"),
     string.format("Module: %s", module),

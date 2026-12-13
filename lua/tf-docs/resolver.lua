@@ -1,4 +1,5 @@
 local config = require("tf-docs.config")
+local declarations = require("tf-docs.declarations")
 local hcl = require("tf-docs.hcl")
 local lockfile = require("tf-docs.lockfile")
 local module_manifest = require("tf-docs.module_manifest")
@@ -39,6 +40,7 @@ local BUILTIN_PROVIDER = "terraform.io/builtin/terraform"
 ---@field provider_source string|nil
 ---@field provider_version string|nil
 ---@field version_fallback TfDocsVersionFallback|nil Why provider_version is not an exact lock file pin.
+---@field reference string|nil Address of the reference under the cursor, such as aws_instance.web.
 ---@field anchor string|nil
 ---@field url string|nil
 ---@field reason string|nil
@@ -54,7 +56,9 @@ local function infer_provider(type_name, provider_hint, overrides)
     if not type_name then
       return nil
     end
-    p = type_name:match("^([^_]+)_")
+    -- The implied provider is the type's first word: aws_instance -> aws,
+    -- and a type without an underscore names its provider (http -> http).
+    p = type_name:match("^([^_]+)")
     if not p then
       return nil
     end
@@ -120,6 +124,37 @@ local function pinned_module_version(context, module_source, module_dir, workspa
   return nil, nil
 end
 
+---Context of the block a reference under the cursor names, completed with
+---what its declaration in the module says (the provider of a resource, the
+---source and version of a module, override files applied). A prefixed
+---reference (data., resource., ...) stands without a declaration, which may
+---be out of reach, such as a data source scoped to a `check` block. Any other
+---reference that names no declared block may be a local symbol, such as an
+---iterator, and gives way to the enclosing block.
+---@param context TfDocsContext
+---@param module_dir string|nil
+---@return TfDocsContext|nil context, string|nil address
+local function follow_reference(context, module_dir)
+  local declaration = declarations.find(module_dir, context.kind, context.type, context.reference_name)
+  if not declaration and not context.reference_prefixed then
+    return context.enclosing, nil
+  end
+
+  local address
+  if context.kind == "module" then
+    address = "module." .. context.reference_name
+  elseif context.kind == "resource" then
+    address = context.type .. "." .. context.reference_name
+  else
+    address = string.format("%s.%s.%s", context.kind, context.type, context.reference_name)
+  end
+  local followed = vim.tbl_extend("force", {}, context, declaration or {})
+  followed.reference_name = nil
+  followed.reference_prefixed = nil
+  followed.enclosing = nil
+  return followed, address
+end
+
 ---@param bufnr number
 ---@param opts TfDocsResolveOpts|nil
 ---@return string|nil, TfDocsTrace
@@ -135,6 +170,9 @@ function M.resolve(bufnr, opts)
   trace.workspace_root = workspace_root
 
   local context = opts.context or ts.get_context(bufnr)
+  if context and context.reference_name then
+    context, trace.reference = follow_reference(context, module_dir)
+  end
   if not context then
     trace.reason = "no-context"
     return nil, trace
