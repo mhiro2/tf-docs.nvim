@@ -10,6 +10,8 @@ local required_cache = {}
 local scope_cache = {}
 ---@type table<string, TfDocsCacheEntry>
 local lockfile_cache = {}
+---@type table<string, TfDocsCacheEntry>
+local module_manifest_cache = {}
 -- Registry v2 lookups (session-lived, no TTL). Provider version metadata and
 -- resolved doc slugs are stable for a given provider version, so they are kept
 -- until an explicit :TfDocClearCache. Editing Terraform files never clears
@@ -74,6 +76,24 @@ function M.set_lockfile(workspace_root, value, signature)
   lockfile_cache[workspace_root] = { value = value, signature = signature }
 end
 
+---@param path string
+---@param signature string
+---@return TfDocsModuleManifestEntry[]|nil
+function M.get_module_manifest(path, signature)
+  local entry = module_manifest_cache[path]
+  if entry and entry.signature == signature then
+    return entry.value
+  end
+  return nil
+end
+
+---@param path string
+---@param value TfDocsModuleManifestEntry[]
+---@param signature string
+function M.set_module_manifest(path, value, signature)
+  module_manifest_cache[path] = { value = value, signature = signature }
+end
+
 ---Provider version metadata for a registry source ("namespace/name").
 ---@param source string
 ---@return { versions: table<string, string>, latest: string|nil }|nil
@@ -114,6 +134,7 @@ function M.clear()
   required_cache = {}
   scope_cache = {}
   lockfile_cache = {}
+  module_manifest_cache = {}
   provider_versions_cache = {}
   slug_cache = {}
 end

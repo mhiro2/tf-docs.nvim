@@ -840,6 +840,50 @@ T["ts.get_context keeps the module source expression text on both paths"] = func
   end
 end
 
+T["ts.get_context reads the module name and version on both paths"] = function()
+  H.reset_state()
+  local ts = require("tf-docs.ts")
+  local function context(lines)
+    return H.with_scratch_buf({ lines = lines, cursor = { 1, 0 } }, function(bufnr)
+      return ts.get_context(bufnr)
+    end)
+  end
+  local literal = {
+    'module "vpc" {',
+    '  source  = "terraform-aws-modules/vpc/aws"',
+    '  version = "~> 5.1"',
+    "}",
+  }
+  local expression = {
+    'module "vpc" {',
+    '  source  = "terraform-aws-modules/vpc/aws"',
+    "  version = var.vpc_version",
+    "}",
+  }
+
+  local function check(get)
+    local ctx = get(literal)
+    expect.equality(ctx.module_name, "vpc")
+    expect.equality(ctx.module_version, "~> 5.1")
+    expect.equality(ctx.module_version_expression, nil)
+    ctx = get(expression)
+    expect.equality(ctx.module_version, nil)
+    expect.equality(ctx.module_version_expression, "var.vpc_version")
+  end
+
+  check(function(lines)
+    return H.with_no_treesitter(function()
+      return context(lines)
+    end)
+  end)
+  if pcall(vim.treesitter.language.add, "terraform") then
+    check(function(lines)
+      ts.clear_context_cache()
+      return context(lines)
+    end)
+  end
+end
+
 T["ts.get_context fallback ignores provider references in comments strings and heredocs"] = function()
   H.reset_state()
   local ts = require("tf-docs.ts")

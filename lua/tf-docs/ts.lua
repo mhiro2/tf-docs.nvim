@@ -8,6 +8,9 @@ local kinds = require("tf-docs.kinds")
 ---@field module_source string|nil
 ---@field module_source_expression string|nil Source text of a non-literal module source.
 ---@field module_source_reason string|nil
+---@field module_name string|nil The module block's label.
+---@field module_version string|nil
+---@field module_version_expression string|nil Source text of a non-literal module version.
 ---@field provider_hint string|nil
 ---@field anchor_candidate string|nil
 
@@ -309,26 +312,30 @@ local function context_from_ast(bufnr, node)
 
         local attributes = ast_attributes(bufnr, block.body)
         if kind == "module" then
+          local context = {
+            kind = "module",
+            type = nil,
+            module_name = block.labels[1],
+            anchor_candidate = anchor,
+          }
+          if attributes.version then
+            local expression = vim.trim(attributes.version.expression)
+            context.module_version = hcl.decode_quoted_literal(expression)
+            context.module_version_expression = not context.module_version and expression or nil
+          end
           local source = attributes.source
           if not source then
-            return {
-              kind = "module",
-              type = nil,
-              module_source_reason = "module-source-missing",
-              anchor_candidate = anchor,
-            }
+            context.module_source_reason = "module-source-missing"
+            return context
           end
 
           local expression = vim.trim(source.expression)
-          local module_source = hcl.decode_quoted_literal(expression)
-          return {
-            kind = "module",
-            type = nil,
-            module_source = module_source,
-            module_source_expression = not module_source and expression or nil,
-            module_source_reason = not module_source and "module-source-expression" or nil,
-            anchor_candidate = anchor,
-          }
+          context.module_source = hcl.decode_quoted_literal(expression)
+          if not context.module_source then
+            context.module_source_expression = expression
+            context.module_source_reason = "module-source-expression"
+          end
+          return context
         end
 
         local provider = attributes.provider
@@ -565,6 +572,9 @@ local function get_context_fallback(bufnr, cursor)
           module_source = block.module_source,
           module_source_expression = block.module_source_expression,
           module_source_reason = block.module_source_reason,
+          module_name = block.name,
+          module_version = block.module_version,
+          module_version_expression = block.module_version_expression,
           anchor_candidate = anchor,
         }
       end

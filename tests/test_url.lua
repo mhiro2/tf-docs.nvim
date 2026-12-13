@@ -21,6 +21,20 @@ T["provider_doc_url maps block kinds and strips the provider prefix"] = function
   expect.equality(url.provider_doc_url("module", "hashicorp/google", "7.33.0", "google_service_account", "google"), nil)
 end
 
+T["module_url reports the Registry address of a Registry module"] = function()
+  local url = require("tf-docs.url")
+  local _, _, address = url.module_url("terraform-aws-modules/vpc/aws")
+  expect.equality(address, "terraform-aws-modules/vpc/aws")
+  _, _, address = url.module_url("registry.terraform.io/terraform-aws-modules/vpc/aws//modules/vpc-endpoints")
+  expect.equality(address, "terraform-aws-modules/vpc/aws")
+  _, _, address = url.module_url("github.com/org/repo")
+  expect.equality(address, nil)
+  expect.equality(
+    url.module_version_url("terraform-aws-modules/vpc/aws", "5.1.2"),
+    "https://registry.terraform.io/modules/terraform-aws-modules/vpc/aws/5.1.2"
+  )
+end
+
 T["docs_url builds from an explicit slug without stripping"] = function()
   local url = require("tf-docs.url")
   expect.equality(

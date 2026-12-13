@@ -128,6 +128,7 @@ end
 ---@param source string
 ---@return string|nil url
 ---@return string|nil safe_source
+---@return string|nil registry_address "namespace/name/provider" for a public Registry module.
 function M.module_url(source)
   if type(source) ~= "string" or source == "" or source:find("[%z\1-\31\127%s]") then
     return nil, nil
@@ -201,7 +202,8 @@ function M.module_url(source)
       and is_registry_segment(name or "")
       and is_registry_segment(provider or "")
     then
-      return string.format("https://registry.terraform.io/modules/%s/%s/%s", namespace, name, provider), cleaned
+      local address = string.format("%s/%s/%s", namespace, name, provider)
+      return "https://registry.terraform.io/modules/" .. address, cleaned, address
     end
     return nil, nil
   end
@@ -212,10 +214,18 @@ function M.module_url(source)
     and is_registry_segment(name or "")
     and is_registry_segment(provider or "")
   then
-    return string.format("https://registry.terraform.io/modules/%s/%s/%s", namespace, name, provider), cleaned
+    local address = string.format("%s/%s/%s", namespace, name, provider)
+    return "https://registry.terraform.io/modules/" .. address, cleaned, address
   end
 
   return nil, nil
+end
+
+---@param registry_address string "namespace/name/provider"
+---@param version string
+---@return string
+function M.module_version_url(registry_address, version)
+  return string.format("https://registry.terraform.io/modules/%s/%s", registry_address, version)
 end
 
 ---@param url string

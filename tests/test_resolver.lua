@@ -210,6 +210,253 @@ T["resolver preserves the explicit reason for a module source expression"] = fun
   expect.equality(trace.reason, "module-source-expression")
 end
 
+---@param workspace_root string
+---@param modules table[]
+---@param data_dir string|nil
+local function write_module_manifest(workspace_root, modules, data_dir)
+  local dir = vim.fs.joinpath(workspace_root, data_dir or ".terraform", "modules")
+  vim.fn.mkdir(dir, "p")
+  vim.fn.writefile({ vim.json.encode({ Modules = modules }) }, vim.fs.joinpath(dir, "modules.json"))
+end
+
+---@param context table
+---@param scopes table
+---@return string|nil, TfDocsTrace
+local function resolve_module(context, scopes)
+  context.kind = "module"
+  context.module_name = context.module_name or "vpc"
+  context.module_source = context.module_source or "terraform-aws-modules/vpc/aws"
+  return require("tf-docs.resolver").resolve(0, vim.tbl_extend("force", scopes, { context = context }))
+end
+
+local VPC_URL = "https://registry.terraform.io/modules/terraform-aws-modules/vpc/aws"
+
+T["resolver pins a Registry module to an exact version argument"] = function()
+  H.reset_state()
+  local scopes = { module_dir = vim.fn.tempname(), workspace_root = vim.fn.tempname() }
+
+  local resolved_url, trace = resolve_module({ module_version = "= 5.1.2" }, scopes)
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+  expect.equality(trace.module_version, "5.1.2")
+  expect.equality(trace.module_version_from, "version")
+
+  resolved_url = resolve_module({ module_version = "~> 5.1" }, scopes)
+  expect.equality(resolved_url, VPC_URL)
+
+  -- Only a Registry module has versioned docs.
+  resolved_url = resolve_module({ module_source = "github.com/org/repo", module_version = "1.0.0" }, scopes)
+  expect.equality(resolved_url, "https://github.com/org/repo")
+end
+
+T["resolver evaluates a module version expression"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  vim.fn.writefile({
+    'variable "vpc_version" {',
+    '  default = "5.1.2"',
+    "}",
+  }, vim.fs.joinpath(workspace_root, "variables.tf"))
+
+  local resolved_url, trace = resolve_module(
+    { module_version_expression = "var.vpc_version" },
+    { module_dir = workspace_root, workspace_root = workspace_root }
+  )
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+  expect.equality(trace.module_version_expression, "var.vpc_version")
+  expect.equality(trace.module_version_from, "version")
+end
+
+T["resolver uses the version terraform init installed for a module"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  write_module_manifest(workspace_root, {
+    { Key = "", Source = "", Dir = "." },
+    {
+      Key = "vpc",
+      Source = "registry.terraform.io/terraform-aws-modules/vpc/aws",
+      Version = "5.1.2",
+      Dir = ".terraform/modules/vpc",
+    },
+  })
+  local scopes = { module_dir = workspace_root, workspace_root = workspace_root }
+
+  local resolved_url, trace = resolve_module({ module_version = "~> 5.1" }, scopes)
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+  expect.equality(trace.module_version_from, "modules.json")
+
+  resolved_url = resolve_module({}, scopes)
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+
+  -- The installed module no longer matches the source: init has not run yet.
+  resolved_url = resolve_module({ module_source = "terraform-aws-modules/eks/aws" }, scopes)
+  expect.equality(resolved_url, "https://registry.terraform.io/modules/terraform-aws-modules/eks/aws")
+
+  resolved_url = resolve_module({ module_name = "other" }, scopes)
+  expect.equality(resolved_url, VPC_URL)
+end
+
+T["resolver finds the installed version of a call inside a child module"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  local module_dir = vim.fs.joinpath(workspace_root, "modules", "network")
+  vim.fn.mkdir(module_dir, "p")
+  write_module_manifest(workspace_root, {
+    { Key = "", Source = "", Dir = "." },
+    { Key = "network", Source = "./modules/network", Dir = "modules/network" },
+    {
+      Key = "network.vpc",
+      Source = "registry.opentofu.org/Terraform-AWS-Modules/vpc/aws",
+      Version = "5.1.2",
+      Dir = ".terraform/modules/network.vpc",
+    },
+  })
+
+  local resolved_url = resolve_module({}, { module_dir = module_dir, workspace_root = workspace_root })
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+
+  -- A child module with its own main.tf is detected as a workspace of its
+  -- own; the manifest is still found in the directory above.
+  resolved_url = resolve_module({}, { module_dir = module_dir, workspace_root = module_dir })
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+end
+
+T["resolver ignores an installed version the constraint excludes"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  write_module_manifest(workspace_root, {
+    { Key = "", Source = "", Dir = "." },
+    { Key = "vpc", Source = "terraform-aws-modules/vpc/aws", Version = "5.1.2", Dir = ".terraform/modules/vpc" },
+  })
+  local scopes = { module_dir = workspace_root, workspace_root = workspace_root }
+
+  -- The constraint changed and init has not run again.
+  expect.equality(resolve_module({ module_version = "~> 6.0" }, scopes), VPC_URL)
+  expect.equality(resolve_module({ module_version = ">= 5.0, < 5.1" }, scopes), VPC_URL)
+  expect.equality(resolve_module({ module_version = "~> 5.1.0" }, scopes), VPC_URL .. "/5.1.2")
+end
+
+T["resolver prefers the installed version over an evaluated version expression"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  vim.fn.mkdir(workspace_root, "p")
+  vim.fn.writefile({
+    'variable "vpc_version" {',
+    '  default = "5.0.0"',
+    "}",
+  }, vim.fs.joinpath(workspace_root, "variables.tf"))
+  local scopes = { module_dir = workspace_root, workspace_root = workspace_root }
+  local context = { module_version_expression = "var.vpc_version" }
+
+  -- Without a manifest the evaluated default is the best guess.
+  expect.equality(resolve_module(vim.deepcopy(context), scopes), VPC_URL .. "/5.0.0")
+
+  -- init ran with another value, e.g. from -var or a caller.
+  write_module_manifest(workspace_root, {
+    { Key = "", Source = "", Dir = "." },
+    { Key = "vpc", Source = "terraform-aws-modules/vpc/aws", Version = "5.1.2", Dir = ".terraform/modules/vpc" },
+  })
+  local resolved_url, trace = resolve_module(vim.deepcopy(context), scopes)
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+  expect.equality(trace.module_version_from, "modules.json")
+end
+
+T["resolver checks the installed module's full source and a parenthesized constraint"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  write_module_manifest(workspace_root, {
+    { Key = "", Source = "", Dir = "." },
+    {
+      Key = "vpc",
+      Source = "registry.terraform.io/terraform-aws-modules/vpc/aws//modules/vpc-endpoints",
+      Version = "5.1.2",
+      Dir = ".terraform/modules/vpc/modules/vpc-endpoints",
+    },
+  })
+  local scopes = { module_dir = workspace_root, workspace_root = workspace_root }
+
+  local source = "terraform-aws-modules/vpc/aws//modules/vpc-endpoints"
+  expect.equality(resolve_module({ module_source = source }, scopes), VPC_URL .. "/5.1.2")
+  -- The subdirectory changed and init has not run again.
+  expect.equality(resolve_module({ module_source = "terraform-aws-modules/vpc/aws//modules/other" }, scopes), VPC_URL)
+  expect.equality(resolve_module({ module_source = source, module_version_expression = '("~> 6.0")' }, scopes), VPC_URL)
+end
+
+T["resolver does not read a manifest under an absolute TF_DATA_DIR"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  local data_dir = vim.fn.tempname()
+  vim.fn.mkdir(vim.fs.joinpath(data_dir, "modules"), "p")
+  vim.fn.writefile({
+    vim.json.encode({
+      Modules = {
+        { Key = "", Source = "", Dir = "." },
+        { Key = "vpc", Source = "terraform-aws-modules/vpc/aws", Version = "5.1.2", Dir = "x" },
+      },
+    }),
+  }, vim.fs.joinpath(data_dir, "modules", "modules.json"))
+  vim.fn.mkdir(workspace_root, "p")
+
+  local saved = vim.env.TF_DATA_DIR
+  vim.env.TF_DATA_DIR = data_dir
+  local ok, resolved_url = pcall(resolve_module, {}, { module_dir = workspace_root, workspace_root = workspace_root })
+  vim.env.TF_DATA_DIR = saved
+  expect.equality(ok, true)
+  expect.equality(resolved_url, VPC_URL)
+end
+
+T["resolver finds the manifest above a module linked from outside the tree"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  local shared = vim.fn.tempname()
+  vim.fn.mkdir(vim.fs.joinpath(workspace_root, "modules"), "p")
+  vim.fn.mkdir(shared, "p")
+  local link = vim.fs.joinpath(workspace_root, "modules", "network")
+  vim.uv.fs_symlink(shared, link)
+  write_module_manifest(workspace_root, {
+    { Key = "", Source = "", Dir = "." },
+    { Key = "network", Source = "./modules/network", Dir = "modules/network" },
+    { Key = "network.vpc", Source = "terraform-aws-modules/vpc/aws", Version = "5.1.2", Dir = ".terraform/modules/n" },
+  })
+
+  local resolved_url = resolve_module({}, { module_dir = link, workspace_root = link })
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+end
+
+T["resolver ignores an installed version that depends on the caller"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  local module_dir = vim.fs.joinpath(workspace_root, "modules", "network")
+  vim.fn.mkdir(module_dir, "p")
+  local source = "registry.terraform.io/terraform-aws-modules/vpc/aws"
+  write_module_manifest(workspace_root, {
+    { Key = "", Source = "", Dir = "." },
+    { Key = "a", Source = "./modules/network", Dir = "modules/network" },
+    { Key = "b", Source = "./modules/network", Dir = "modules/network" },
+    { Key = "a.vpc", Source = source, Version = "5.1.2", Dir = ".terraform/modules/a.vpc" },
+    { Key = "b.vpc", Source = source, Version = "5.0.0", Dir = ".terraform/modules/b.vpc" },
+  })
+
+  local resolved_url = resolve_module({}, { module_dir = module_dir, workspace_root = workspace_root })
+  expect.equality(resolved_url, VPC_URL)
+end
+
+T["resolver reads the module manifest from TF_DATA_DIR"] = function()
+  H.reset_state()
+  local workspace_root = vim.fn.tempname()
+  write_module_manifest(workspace_root, {
+    { Key = "", Source = "", Dir = "." },
+    { Key = "vpc", Source = "terraform-aws-modules/vpc/aws", Version = "5.1.2", Dir = "data/modules/vpc" },
+  }, "data")
+
+  local saved = vim.env.TF_DATA_DIR
+  vim.env.TF_DATA_DIR = "data"
+  local ok, resolved_url = pcall(resolve_module, {}, { module_dir = workspace_root, workspace_root = workspace_root })
+  vim.env.TF_DATA_DIR = saved
+  expect.equality(ok, true)
+  expect.equality(resolved_url, VPC_URL .. "/5.1.2")
+end
+
 T["resolver reads provider source from the module and version from the workspace"] = function()
   H.reset_state()
   local resolver = require("tf-docs.resolver")

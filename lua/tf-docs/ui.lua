@@ -154,6 +154,13 @@ function M.format_trace(trace)
   if trace.module_source_expression then
     module = string.format("%s (from %s)", module, trace.module_source_expression)
   end
+  if trace.module_version then
+    local from = trace.module_version_from
+    if from == "version" and trace.module_version_expression then
+      from = trace.module_version_expression
+    end
+    module = string.format("%s @ %s (from %s)", module, trace.module_version, from)
+  end
   local lines = {
     string.format("URL: %s", trace.url or "(unresolved)"),
     string.format("Module directory: %s", trace.module_dir or "(none)"),
